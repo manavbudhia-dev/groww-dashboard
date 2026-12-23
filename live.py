@@ -3,16 +3,16 @@
 Every order needs: LIVE_TRADING=on in .env -> arm for 15 min by typing a phrase -> preview (all checks) -> confirm a one-time token.
 An order is sent at most once. It is never retried automatically, even after a timeout.
 """
-import math, secrets, time
+import math, secrets, threading, time
 import core, market
 from core import AppError, charges, env, env_num, now, rows, run
 from paper import price, whole
 
 PHRASE, ARM_SECONDS, TOKEN_SECONDS = "ASLI PAISA", 900, 45
-_armed_until, _tokens = 0.0, {}
+_armed_until, _tokens, _epoch, _tlock = 0.0, {}, 0, threading.Lock()
 REFUSED = {"GrowwAPIBadRequestException", "GrowwAPIAuthenticationException", "GrowwAPIAuthorisationException", "GrowwAPINotFoundException", "GrowwAPIRateLimitException"}
 REFUSED_CODES = {"GA001", "GA004", "GA005", "GA006"}      # bad request, not found, not authorised, cannot process
-OPEN = {"NEW", "ACKED", "TRIGGER_PENDING", "APPROVED", "OPEN"}
+OPEN = {"NEW", "ACKED", "TRIGGER_PENDING", "APPROVED", "OPEN", "MODIFICATION_REQUESTED", "CANCELLATION_REQUESTED"}
 
 
 def enabled(): return env("LIVE_TRADING", "off").lower() == "on"
@@ -40,17 +40,17 @@ def arm(phrase):
 
 def disarm():
     global _armed_until
-    _armed_until = 0.0; _tokens.clear()
+    _armed_until = 0.0
+    with _tlock: _tokens.clear()
 
 
 def all_orders():
     out, seen = [], set()
-    for page in range(8):
+    for page in range(20):
         got = market.GROWW.read("get_order_list", segment="CASH", page=page).get("order_list") or []
         new = [o for o in got if o.get("groww_order_id") not in seen]
         if not new: break
         out += new; seen |= {o.get("groww_order_id") for o in new}
-        if len(got) < 25: break
     return out
 
 
@@ -70,9 +70,18 @@ def account():
             if not isinstance(l, (int, float)): l = None; stale.append(x.get("trading_symbol"))
             H.append(dict(symbol=x.get("trading_symbol"), qty=q, avg=a, ltp=l, value=round(l * q, 2) if l else None, pnl=round((l - a) * q, 2) if l else None, free=x.get("demat_free_quantity")))
     pos = [dict(symbol=p.get("trading_symbol"), product=p.get("product"), qty=p.get("quantity"), price=p.get("net_price"), pnl=p.get("realised_pnl")) for p in g.read("get_positions_for_user", segment="CASH").get("positions") or []]
-    od = [{k: o.get(k) for k in ("groww_order_id", "trading_symbol", "order_status", "remark", "quantity", "price", "trigger_price", "filled_quantity", "average_fill_price", "order_type", "transaction_type", "product", "created_at")} for o in all_orders()]
+    raw = all_orders(); reconcile(raw)
+    od = [{k: o.get(k) for k in ("groww_order_id", "trading_symbol", "order_status", "remark", "quantity", "price", "trigger_price", "filled_quantity", "average_fill_price", "order_type", "transaction_type", "product", "created_at")} for o in raw]
     for o in od: o["can_cancel"] = o["order_status"] in OPEN
     return dict(cash=m.get("clear_cash"), cnc=eq.get("cnc_balance_available"), holdings=H, positions=pos, orders=od, no_price=stale, log=rows("SELECT * FROM live_log ORDER BY id DESC LIMIT 50"))
+
+
+def reconcile(orders):
+    """Settle orders whose outcome we never heard, by the reference id we sent with them."""
+    by_ref = {o["order_reference_id"]: o for o in orders if o.get("order_reference_id")}
+    for l in rows("SELECT id, ref FROM live_log WHERE action='ORDER' AND day=? AND status IN ('SENDING','UNKNOWN')", now().strftime("%Y-%m-%d")):
+        o = by_ref.get(l["ref"])
+        if o: run("UPDATE live_log SET status=?, groww_id=? WHERE id=? AND status IN ('SENDING','UNKNOWN')", str(o.get("order_status")), o.get("groww_order_id"), l["id"])
 
 
 def on_tick(p, tick): return abs(p / tick - round(p / tick)) < 1e-6
@@ -82,11 +91,16 @@ def sellable(sym):
     g = market.GROWW
     n = sum(float(x.get("quantity") or 0) for x in g.read("get_holdings_for_user").get("holdings") or [] if x.get("trading_symbol") == sym)
     n += sum(float(p.get("quantity") or 0) for p in g.read("get_positions_for_user", segment="CASH").get("positions") or [] if p.get("trading_symbol") == sym and p.get("product") == "CNC")
-    return int(n)
+    od = all_orders(); refs = {o.get("order_reference_id") for o in od}
+    # shares already promised: open sell orders at Groww, plus ones we just sent that its list does not show yet
+    n -= sum(float(o.get("quantity") or 0) - float(o.get("filled_quantity") or 0) for o in od if o.get("trading_symbol") == sym and o.get("transaction_type") == "SELL" and o.get("order_status") in OPEN)
+    n -= sum(l["qty"] for l in rows("SELECT qty, ref FROM live_log WHERE action='ORDER' AND side='SELL' AND symbol=? AND day=? AND status<>'FAILED'", sym, now().strftime("%Y-%m-%d")) if l["ref"] not in refs)
+    return max(0, int(n))
 
 
 def preview(d):
     if not armed(): raise AppError("Pehle live trading ko chalu (arm) karo.")
+    epoch = _epoch
     s = market.INSTR.get(d.get("symbol")); sym, side, typ = s["symbol"], d.get("side"), d.get("type")
     if side not in ("BUY", "SELL"): raise AppError("Buy ya Sell chuno.")
     if typ not in ("LIMIT", "SL"): raise AppError("Live me sirf Limit aur Stop-loss order chalte hain.")
@@ -112,19 +126,24 @@ def preview(d):
         if bal is not None and val + ch["total"] > float(bal): raise AppError(f"Groww me delivery balance ₹{float(bal):,.0f} hai, chahiye ₹{val + ch['total']:,.0f}.")
     else:
         have = sellable(sym)
-        if qty > have: raise AppError(f"Aapke Groww account me {sym} ke {have} shares hain, {qty} nahi bech sakte.")
+        if qty > have: raise AppError(f"Aapke Groww account me {sym} ke {have} shares bechne ke liye khaali hain (pending sell orders ghata kar), {qty} nahi bech sakte.")
         warn.append("Bechne ke liye Groww par TPIN/DDPI authorisation zaroori ho sakta hai.")
     if not market.traded_today(q): warn.append("Is share me aaj koi trade nahi dikha: market band ho sakta hai.")
     elif not core.market_hours(): warn.append("Market abhi band hai. Order reject ya agle din ke liye ho sakta hai.")
     tok = secrets.token_urlsafe(18); ref = "GD" + secrets.token_hex(7).upper()
-    for k in [k for k, v in list(_tokens.items()) if v["exp"] < time.time()]: _tokens.pop(k, None)
     o = dict(symbol=sym, name=s["name"], side=side, type=typ, qty=qty, price=px, trigger=trg, value=val, charges=ch, ltp=ltp, ref=ref)
-    _tokens[tok] = dict(o=o, exp=time.time() + TOKEN_SECONDS)
+    with _tlock:
+        if epoch != _epoch: raise AppError("Is beech ek aur order gaya. Dobara check karo.")
+        for k in [k for k, v in _tokens.items() if v["exp"] < time.time()]: _tokens.pop(k)
+        _tokens[tok] = dict(o=o, exp=time.time() + TOKEN_SECONDS)
     return dict(token=tok, order=o, warnings=warn, seconds=TOKEN_SECONDS)
 
 
 def place(token):
-    t = _tokens.pop(token or "", None)           # one-time: a double click cannot send twice
+    global _epoch
+    with _tlock:                                 # one-time, and every other open preview dies with it: they were checked against old shares and limits
+        t = _tokens.pop(token or "", None)
+        if t: _tokens.clear(); _epoch += 1
     if not t or t["exp"] < time.time(): raise AppError("Preview purana ho gaya. Dobara preview karo.")
     if not armed(): raise AppError("Live trading band ho gaya hai. Dobara chalu karo.")
     o, L = t["o"], limits(); api = market.GROWW.connect()
@@ -138,6 +157,7 @@ def place(token):
     def log(st, gid=None, note=""): run("UPDATE live_log SET status=?, groww_id=?, detail=detail||? WHERE id=?", st, gid, f" · {note}" if note else "", lid)
     try:
         r = api.place_order(**kw)
+        if not isinstance(r, dict) or not r.get("groww_order_id"): raise ValueError("no order id in reply")
     except Exception as e:
         # Only a clear refusal means "nothing was placed". Timeouts, server errors and odd replies are UNKNOWN.
         n, code = type(e).__name__, str(getattr(e, "code", ""))

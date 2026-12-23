@@ -4,6 +4,7 @@ import core, market
 from core import AppError, charges, kv, kv_set, now, rows, run
 
 START = 1000000.0
+MAX_PENDING = 10   # each one costs a price request every 5 seconds
 SLIP = 0.0005      # market and stop orders fill slightly worse than the last price
 if kv("paper_cash") is None: kv_set("paper_cash", START)
 
@@ -44,8 +45,10 @@ def place(d):
             v = qty * (lim or trg or ltp); need = v + charges("BUY", v)["total"]
             busy = sum(o["qty"] * (o["price"] or o["trigger"] or ltp) for o in rows("SELECT * FROM paper_orders WHERE side='BUY' AND status='PENDING'"))
             if need > cash() - busy: raise AppError(f"Cash kam hai: chahiye ₹{need:,.0f}, available ₹{max(0, cash() - busy):,.0f}.")
-        oid = run("INSERT INTO paper_orders(created,symbol,side,qty,type,price,trigger,why,status) VALUES(?,?,?,?,?,?,?,?,'PENDING')",
-                  now().isoformat(timespec="seconds"), sym, side, qty, typ, lim, trg, str(d.get("why") or "")[:400]).lastrowid
+        if rows("SELECT COUNT(*) n FROM paper_orders WHERE status='PENDING'")[0]["n"] >= MAX_PENDING: raise AppError(f"Ek saath {MAX_PENDING} se zyada pending orders nahi. Pehle koi cancel karo.")
+        oid = max(kv("paper_seq", 0), rows("SELECT COALESCE(MAX(id),0) n FROM paper_orders")[0]["n"]) + 1; kv_set("paper_seq", oid)      # ids are never reused, even after a reset
+        run("INSERT INTO paper_orders(id,created,symbol,side,qty,type,price,trigger,why,status) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')", oid,
+                  now().isoformat(timespec="seconds"), sym, side, qty, typ, lim, trg, str(d.get("why") or "")[:400])
     match()
     return rows("SELECT * FROM paper_orders WHERE id=?", oid)[0]
 
@@ -64,7 +67,7 @@ def fill_price(o, ltp):
     return round(ltp * (1 + SLIP if buy else 1 - SLIP), 2)
 
 
-def fill(o, px, at):
+def fill(o, px):
     with core.transaction():
         o = next(iter(rows("SELECT * FROM paper_orders WHERE id=? AND status='PENDING'", o["id"])), None)
         if not o: return
@@ -80,7 +83,7 @@ def fill(o, px, at):
             pnl = round(val - ch - h["avg"] * o["qty"], 2); kv_set("paper_cash", cash() + val - ch)
             if h["qty"] == o["qty"]: run("DELETE FROM paper_holdings WHERE symbol=?", o["symbol"])
             else: run("UPDATE paper_holdings SET qty=qty-? WHERE symbol=?", o["qty"], o["symbol"])
-        run("UPDATE paper_orders SET status='FILLED', filled=?, fill_price=?, charges=?, pnl=? WHERE id=?", at.isoformat(timespec="seconds"), px, ch, pnl, o["id"])
+        run("UPDATE paper_orders SET status='FILLED', filled=?, fill_price=?, charges=?, pnl=? WHERE id=?", now().isoformat(timespec="microseconds"), px, ch, pnl, o["id"])
 
 
 def match():
@@ -91,26 +94,31 @@ def match():
             run("UPDATE paper_orders SET status='EXPIRED', note='Din khatam, order poora nahi hua' WHERE id=? AND status='PENDING'", o["id"]); continue
         if not core.market_hours(t): continue
         try: q = market.quote(o["symbol"])
-        except AppError: continue
+        except Exception as e:                         # one bad price must not hold up the other orders
+            if not isinstance(e, AppError): print("paper match:", o["symbol"], type(e).__name__, e)
+            continue
         if not market.traded_today(q): continue        # holiday or stale feed: never fill on an old price
         if not o["active_day"]: run("UPDATE paper_orders SET active_day=? WHERE id=?", today, o["id"])
         px = fill_price(o, q["ltp"])
-        if px: fill(o, px, t)
+        if px: fill(o, px)
 
 
 def snapshot():
     H, val, bad, day = [], 0.0, [], 0.0
-    for h in rows("SELECT * FROM paper_holdings ORDER BY symbol"):
+    with core.LOCK:      # cash, holdings and orders from the same moment; prices are fetched after, without the lock
+        held, c, orders = rows("SELECT * FROM paper_holdings ORDER BY symbol"), cash(), rows("SELECT * FROM paper_orders ORDER BY id DESC LIMIT 200")
+        closed = rows("SELECT pnl FROM paper_orders WHERE status='FILLED' AND side='SELL'")
+    for h in held:
         try: q = market.quote(h["symbol"], max_age=15); ltp, prev = q["ltp"], q.get("prev")
         except AppError: ltp, prev = h["avg"], None; bad.append(h["symbol"])
         v = ltp * h["qty"]; val += v
         if prev: day += (ltp - prev) * h["qty"]
         H.append(dict(**h, ltp=ltp, value=round(v, 2), pnl=round(v - h["avg"] * h["qty"], 2), pct=round((ltp / h["avg"] - 1) * 100, 2)))
-    c = cash(); total = c + val
+    total = c + val
     if not bad: run("INSERT OR REPLACE INTO paper_equity VALUES(?,?)", now().strftime("%Y-%m-%d"), round(total, 2))
-    closed = rows("SELECT pnl FROM paper_orders WHERE status='FILLED' AND side='SELL'"); w = [x["pnl"] for x in closed if x["pnl"] > 0]; l = [x["pnl"] for x in closed if x["pnl"] <= 0]
+    w = [x["pnl"] for x in closed if x["pnl"] > 0]; l = [x["pnl"] for x in closed if x["pnl"] <= 0]
     return dict(cash=round(c, 2), value=round(val, 2), total=round(total, 2), pnl=round(total - START, 2), pct=round((total / START - 1) * 100, 2), day=round(day, 2), holdings=H, no_price=bad,
-                orders=rows("SELECT * FROM paper_orders ORDER BY id DESC LIMIT 200"), equity=rows("SELECT * FROM paper_equity ORDER BY day"),
+                orders=orders, equity=rows("SELECT * FROM paper_equity ORDER BY day"),
                 stats=dict(closed=len(closed), win_rate=round(len(w) / len(closed) * 100) if closed else None, avg_win=round(sum(w) / len(w), 2) if w else None,
                            avg_loss=round(-sum(l) / len(l), 2) if l else None, realised=round(sum(w) + sum(l), 2),
                            charges=round(rows("SELECT COALESCE(SUM(charges),0) n FROM paper_orders WHERE status='FILLED'")[0]["n"], 2)))
@@ -120,7 +128,7 @@ def reset():
     with core.transaction():
         for t in ("paper_orders", "paper_holdings", "paper_equity"): run(f"DELETE FROM {t}")
         kv_set("paper_cash", START)
-        run("DELETE FROM journal_notes WHERE k LIKE 'paper|%'")      # order ids restart, so old notes must not attach to new trades
+        run("DELETE FROM journal_notes WHERE k LIKE 'paper|%'")
 
 
 def loop():

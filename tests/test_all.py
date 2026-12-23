@@ -29,7 +29,7 @@ class API:
 def world(monkeypatch):
     api = API(); Clock.t = OPEN
     for m in (core, market, paper, live, journal): monkeypatch.setattr(m, "now", lambda: Clock.t)
-    monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="Abc", groww="NSE-ABC", tick=0.05, buy=True, sell=True)})
+    monkeypatch.setattr(market.INSTR, "loaded", time.time()); monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="Abc", groww="NSE-ABC", tick=0.05, buy=True, sell=True)})
     monkeypatch.setattr(market.GROWW, "api", api); market._blocked.clear(); core.run("DELETE FROM journal_fills"); core.run("DELETE FROM journal_notes")
     monkeypatch.setattr(market, "quote", lambda s, max_age=None: market.GROWW.quote(s)); monkeypatch.setattr(live.time, "sleep", lambda s: None)
     monkeypatch.setenv("GROWW_API_KEY", "k"); monkeypatch.setenv("GROWW_TOTP_SECRET", "s"); monkeypatch.setenv("LIVE_TRADING", "off")

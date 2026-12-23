@@ -11,7 +11,7 @@ async function api(path, body) {
   try { r = await fetch('/api/' + path, { method: body === undefined ? 'GET' : 'POST', headers: { 'X-Dash': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); }
   catch { throw new Error('Server se jawab nahi aaya. Page reload karo; login khatam hua ho sakta hai.'); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'Kuch galat hua (' + r.status + ').');
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Kuch galat hua (' + r.status + ').'), { refused: r.status === 400 && !!j.error });
   return j;
 }
 let tt; function toast(m, bad) { const t = $('#toast'); t.textContent = m; t.className = 'on' + (bad ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => t.className = '', bad ? 7000 : 3500); }
@@ -62,7 +62,7 @@ async function show() {
   $('#main').className = cur === 'live' ? 'live-page' : ''; $('#main').innerHTML = '<p class="empty">Load ho raha hai...</p>'; window.scrollTo(0, 0);
   try { await getStatus(); if (my === gen) await VIEW[cur](my); } catch (e) { if (my === gen) $('#main').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
 }
-const every = (my, ms, fn) => { timer = setInterval(() => { if (my !== gen) return clearInterval(timer); if (!document.hidden) fn().catch(() => {}); }, ms); };
+const every = (my, ms, fn) => { if (my !== gen) return; let running = false; const id = timer = setInterval(async () => { if (my !== gen) return clearInterval(id); if (document.hidden || running) return; running = true; try { await fn(); } catch { } running = false; }, ms); };
 const srcNote = () => !S.configured ? '<div class="note">Groww keys abhi nahi lagi hain, isliye prices nahi aayenge. <a href="#settings">Groww connect karo</a></div>' : S.data_blocked ? '<div class="note bad">Groww login chal raha hai, par Groww ne price data ki ijazat nahi di. Prices, paper trading aur backtest ke liye active Trading API subscription chahiye. Lene ke baad <a href="#settings">Settings</a> me connection test karo.</div>' : '';
 const VIEW = {};
 
@@ -133,7 +133,7 @@ function wireTicket(live, my, onChart) {
     $('#th').textContent = t.type === 'MARKET' ? 'Abhi ke price par turant.' : t.type === 'LIMIT' ? 'Sirf aapke price ya usse behtar par.' : t.side === 'SELL' ? 'Price trigger tak gire to bech dega: nuksan rokne ke liye.' : 'Price trigger tak chadhe to kharidega.';
     $('#tg').className = 'btn wide ' + t.side.toLowerCase(); $('#tg').textContent = live ? 'Order check karo' : `Paper ${t.side === 'BUY' ? 'Buy' : 'Sell'} lagao`; bill().catch(() => {}); };
   const quote = async fresh => { const at = sym, q = await api('quote?symbol=' + encodeURIComponent(at)); if (my !== gen || at !== sym) return; t.q = q; const c = q.prev ? (q.ltp / q.prev - 1) * 100 : null; $('#tp').textContent = inr(q.ltp); $('#tc').className = col(c); $('#tc').textContent = pc(c); $('#tt').textContent = `${q.name} · ${q.source} · ${when(q.ts)}`; if (fresh) { $('#tl').value = q.ltp; $('#tl').step = $('#tr').step = q.tick; $('#tr').value = ''; } if (fresh || t.type === 'MARKET') bill().catch(() => {}); };
-  const load = () => { $('#tp').textContent = '...'; $('#tc').textContent = $('#tt').textContent = ''; t.q = null; quote(true).catch(e => toast(e.message, true)); onChart && onChart(); };
+  const load = () => { $('#tp').textContent = '...'; $('#tc').textContent = $('#tt').textContent = ''; t.q = null; $('#tl').value = $('#tr').value = ''; $('#tb').innerHTML = ''; quote(true).catch(e => toast(e.message, true)); onChart && onChart(); };
   $('#sd').onclick = e => { if (e.target.dataset.v) { t.side = e.target.dataset.v; ui(); } }; $('#ty').onclick = e => { if (e.target.dataset.v) { t.type = e.target.dataset.v; ui(); } };
   ['tq', 'tl', 'tr'].forEach(i => $('#' + i).oninput = () => bill().catch(() => {})); wireSym('ts', s => { sym = s; load(); }); ui(); load();
   return { t, quote, load, body: () => ({ symbol: sym, side: t.side, type: t.type, qty: $('#tq').value, price: $('#tl').value, trigger: $('#tr').value, why: $('#tw')?.value }) };
@@ -180,7 +180,8 @@ function confirmDlg(p, done) {
   d.innerHTML = `<h2>${buy ? 'Kharidna' : 'Bechna'}: ${o.qty} × ${esc(o.symbol)}</h2><p class="mu">${esc(o.name)}</p><dl class="bill" style="margin:14px 0"><dt>Order</dt><dd>${o.type === 'SL' ? 'Stop-loss limit' : 'Limit'} · Delivery (CNC) · aaj ke liye</dd>${o.trigger ? `<dt>Trigger</dt><dd>${inr(o.trigger)}</dd>` : ''}<dt>Limit price</dt><dd>${inr(o.price)}</dd><dt>Abhi ka price</dt><dd>${inr(o.ltp)}</dd><dt>Order value</dt><dd>${inr(o.value)}</dd><dt>Charges (andaza)</dt><dd>${inr(o.charges.total)}</dd><dt class="t">${buy ? 'Aapke account se lagega' : 'Account me aayega'}</dt><dd class="t">${inr(buy ? o.value + o.charges.total : o.value - o.charges.total)}</dd></dl>${p.warnings.length ? `<div class="note"><ul style="margin:0">${p.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}<div class="row" style="margin-top:16px"><button class="btn" id="no">Wapas</button><button class="btn sp ${buy ? 'buy' : 'sell'}" id="ok">Asli order bhejo</button></div>`;
   d.showModal(); $('#no').focus(); const t = setTimeout(() => { if (d.open && $('#ok')) { $('#ok').disabled = true; $('#ok').textContent = 'Time khatam, dobara check karo'; } }, p.seconds * 1000 - 2000);
   d.onclose = () => clearTimeout(t); $('#no').onclick = () => d.close();
-  $('#ok').onclick = async () => { clearTimeout(t); $('#ok').disabled = $('#no').disabled = true; $('#ok').textContent = 'Bhej rahe hain...'; let h; try { const r = await api('live/place', { token: p.token }); const u = r.status === 'UNKNOWN'; h = `<h2>${u ? 'Pakka nahi pata' : 'Groww ka jawab: ' + esc(r.status)}</h2><p>${esc(r.remark || '')}</p><p class="sm mu">${r.id ? 'Order ID: ' + esc(r.id) : 'Reference: ' + esc(r.ref)}</p>`; } catch (e) { h = `<h2>Order nahi gaya</h2><p>${esc(e.message)}</p>`; }
+  $('#ok').onclick = async () => { clearTimeout(t); $('#ok').disabled = $('#no').disabled = true; $('#ok').textContent = 'Bhej rahe hain...'; d.oncancel = e => e.preventDefault(); let h; try { const r = await api('live/place', { token: p.token }); const u = r.status === 'UNKNOWN'; h = `<h2>${u ? 'Pakka nahi pata' : 'Groww ka jawab: ' + esc(r.status)}</h2><p>${esc(r.remark || '')}</p><p class="sm mu">${r.id ? 'Order ID: ' + esc(r.id) : 'Reference: ' + esc(r.ref)}</p>`; } catch (e) { h = e.refused ? `<h2>Order nahi gaya</h2><p>${esc(e.message)}</p>` : '<h2>Pakka nahi pata</h2><p>Server se jawab nahi aaya, par order lag chuka ho sakta hai. Dobara order MAT lagao. Pehle Groww app me order list dekho.</p>'; }
+    d.oncancel = null; if (!d.open) d.showModal();
     d.innerHTML = h + '<div class="row" style="margin-top:16px"><button class="btn pri sp" id="no">Theek hai</button></div>'; $('#no').onclick = () => d.close(); done().catch(() => {}); };
 }
 

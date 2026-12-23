@@ -9,31 +9,43 @@ INSTR_URL = "https://growwapi-assets.groww.in/instruments/instrument.csv"
 
 
 class Instruments:
-    """NSE cash 'EQ' series shares only, from Groww's public instrument file, refreshed once a day."""
+    """NSE cash 'EQ' series shares only, from Groww's public instrument file, refreshed daily in the background."""
     def __init__(self):
-        self.by_symbol, self.lock, self.error = {}, threading.Lock(), None
+        self.by_symbol, self.lock, self.error, self.loaded, self.tried = {}, threading.Lock(), None, 0.0, -1e9
 
     def load(self):
+        if self.by_symbol:
+            if time.time() - self.loaded > 20 * 3600 and time.time() - self.tried > 600 and self.lock.acquire(blocking=False):
+                self.tried = time.time()
+                threading.Thread(target=self._refresh, daemon=True).start()      # keep serving the old list meanwhile
+            return
         with self.lock:
+            if self.by_symbol: return
             f = DATA / "instruments.json"
-            if self.by_symbol:
-                return
-            if f.exists() and time.time() - f.stat().st_mtime < 20 * 3600:
-                self.by_symbol = json.loads(f.read_text("utf8")); return
-            try:
-                r = requests.get(INSTR_URL, timeout=60); r.raise_for_status()
-                out = {}
-                for x in csv.DictReader(io.StringIO(r.content.decode("utf8"))):
-                    if x["exchange"] == "NSE" and x["segment"] == "CASH" and x["series"] == "EQ" and x["instrument_type"] == "EQ":
-                        out[x["trading_symbol"]] = dict(symbol=x["trading_symbol"], name=x["name"], groww=x["groww_symbol"],
-                            tick=float(x["tick_size"] or 0.05), buy=x["buy_allowed"] == "1", sell=x["sell_allowed"] == "1")
-                if len(out) < 500:
-                    raise ValueError("instrument file adhoori lagti hai")
-                f.write_text(json.dumps(out), "utf8"); self.by_symbol, self.error = out, None
-            except Exception as e:
-                if f.exists():
-                    self.by_symbol = json.loads(f.read_text("utf8"))
-                self.error = f"Share list download nahi hui: {type(e).__name__}"
+            if f.exists():
+                try: self.by_symbol, self.loaded = json.loads(f.read_text("utf8")), f.stat().st_mtime; return
+                except ValueError: pass
+            if time.time() - self.tried < 60: return       # a failing download must not hold up every request
+            self.tried = time.time(); self._download()
+
+    def _refresh(self):
+        try: self._download()
+        finally: self.lock.release()
+
+    def _download(self):
+        try:
+            r = requests.get(INSTR_URL, timeout=60); r.raise_for_status()
+            out = {}
+            for x in csv.DictReader(io.StringIO(r.content.decode("utf8"))):
+                if x["exchange"] == "NSE" and x["segment"] == "CASH" and x["series"] == "EQ" and x["instrument_type"] == "EQ":
+                    out[x["trading_symbol"]] = dict(symbol=x["trading_symbol"], name=x["name"], groww=x["groww_symbol"],
+                        tick=float(x["tick_size"] or 0.05), buy=x["buy_allowed"] == "1", sell=x["sell_allowed"] == "1")
+            if len(out) < 500:
+                raise ValueError("instrument file adhoori lagti hai")
+            t = DATA / "instruments.json.new"; t.write_text(json.dumps(out), "utf8"); t.replace(DATA / "instruments.json")
+            self.by_symbol, self.error, self.loaded = out, None, time.time()
+        except Exception as e:
+            self.error = f"Share list download nahi hui: {type(e).__name__}"
 
     def get(self, sym):
         self.load()
@@ -67,20 +79,25 @@ class Groww:
     name, label = "groww", "Groww API"
 
     def __init__(self):
-        self.api, self.lock, self.last_try, self.error = None, threading.Lock(), 0.0, None
+        self.api, self.lock, self.last_try, self.error = None, threading.Lock(), -1e9, None
+        self.fails = 0
 
     @staticmethod
     def configured():
         return bool(env("GROWW_API_KEY") and (env("GROWW_TOTP_SECRET") or env("GROWW_API_SECRET")))
 
-    def connect(self, force=False):
+    def connect(self, force=False, stale=None):
+        """force: the person pressed the button. stale: the token object that was just refused, so that many
+        threads hitting an expired token log in once. Groww allows 150 logins a day; automatic ones stay under ~100."""
         with self.lock:
-            if self.api and not force:
+            if self.api and not force and self.api is not stale:
                 return self.api
             if not self.configured():
                 raise AppError("Groww keys .env file me nahi hain. Settings page ke steps dekho.")
-            if time.time() - self.last_try < 20:      # auth endpoint: 30/min and 150/day
-                raise AppError(self.error or "Abhi-abhi connect kiya tha. 20 second baad dobara try karo.")
+            wait = 20 if force else min(1800, 30 * 2 ** (self.fails - 1)) if self.fails else 900 if stale else 0
+            left = wait - (time.time() - self.last_try)
+            if left > 0:
+                raise AppError(self.error or f"Groww login abhi-abhi hua tha. {int(left) + 1} second baad dobara try karo.")
             self.last_try, self.api = time.time(), None
             try:
                 from growwapi import GrowwAPI
@@ -90,22 +107,23 @@ class Groww:
                     tok = GrowwAPI.get_access_token(api_key=key, totp=pyotp.TOTP(env("GROWW_TOTP_SECRET").replace(" ", "")).now())
                 else:
                     tok = GrowwAPI.get_access_token(api_key=key, secret=env("GROWW_API_SECRET"))
-                self.api, self.error = GrowwAPI(tok), None
+                self.api, self.error, self.fails = GrowwAPI(tok), None, 0
                 return self.api
             except Exception as e:
+                self.fails = min(self.fails + 1, 12)
                 hint = "" if env("GROWW_TOTP_SECRET") else " API key + secret wale tareeke me key ko Groww website par aaj approve karna zaroori hai."
                 self.error = f"Groww login nahi hua: {explain(e)}.{hint}"
                 raise AppError(self.error)
 
     def read(self, fn, **kw):
         """Read-only calls: log in again once if the token has expired. Orders never go through here."""
+        api = None
         for attempt in (0, 1):
-            api = self.connect(force=attempt == 1)
+            api = self.connect(stale=api)
             try:
                 return getattr(api, fn)(timeout=12, **kw)
             except Exception as e:
                 if type(e).__name__ == "GrowwAPIAuthenticationException" and not attempt:
-                    self.last_try = 0
                     continue
                 if type(e).__name__ == "GrowwAPIAuthorisationException" or "forbidden" in str(getattr(e, "msg", "")).lower():
                     raise DataBlocked(BLOCKED)

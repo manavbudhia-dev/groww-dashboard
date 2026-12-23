@@ -26,8 +26,9 @@ def trips():
     for f in fills():
         g = (f["source"], f["grp"]); t = live.get(g)
         if not t:
-            t = dict(key="|".join((f["source"], f["symbol"], f["id"])), source=f["source"], symbol=f["symbol"], opened=f["at"], closed=None, bq=0, bv=0.0, sq=0, sv=0.0, open_qty=0, cost=0.0, pnl=0.0, ch=0.0, why=[], learn=[], orphan=f["side"] == "SELL")
+            t = dict(key="|".join((f["source"], f["symbol"], f["id"])), source=f["source"], symbol=f["symbol"], opened=f["at"], closed=None, bq=0, bv=0.0, sq=0, sv=0.0, open_qty=0, cost=0.0, pnl=0.0, ch=0.0, why=[], learn=[], ids=[], orphan=f["side"] == "SELL")
             live[g] = t
+        t["ids"].append("|".join((f["source"], f["symbol"], f["id"])))
         t["ch"] += f["ch"] or 0; val = f["qty"] * f["price"]
         if f["why"]: t["why"].append(f["why"])
         if f["learn"]: t["learn"].append(f["learn"])
@@ -40,7 +41,11 @@ def trips():
                 part = t["cost"] * f["qty"] / t["open_qty"]; t["pnl"] += val - f["ch"] - part; t["cost"] -= part
             t["open_qty"] = max(0, t["open_qty"] - f["qty"])
             if t["open_qty"] == 0: t["closed"] = f["at"]; done.append(live.pop(g))
-    return [finish(t, notes.get(t["key"], {})) for t in done + list(live.values())]
+    out = []
+    for t in done + list(live.values()):
+        # a Groww order can arrive late and become the trip's first fill; keep using the key the notes were saved under
+        t["key"] = next((k for k in t["ids"] if k in notes), t["key"]); out.append(finish(t, notes.get(t["key"], {})))
+    return out
 
 
 def finish(t, n):
@@ -139,13 +144,22 @@ def close_manual(d):
     from paper import price
     b = manual_group(d.get("key")); p, x = price(d.get("price"), "Bechne ka price"), day(d.get("date"), "Bechne ki date")
     if str(x) < b["at"][:10]: raise AppError("Bechne ki date kharid se pehle ki hai.")
-    if rows("SELECT 1 FROM journal_fills WHERE id=?", b["grp"] + "s"): raise AppError("Yeh trade pehle se band hai.")
-    run("INSERT INTO journal_fills VALUES(?,?,?,?,?,?,?,?)", b["grp"] + "s", "manual", b["grp"], b["symbol"], "SELL", b["qty"], p, f"{x}T00:00:00+05:30")
+    done = run("INSERT OR IGNORE INTO journal_fills VALUES(?,?,?,?,?,?,?,?)", b["grp"] + "s", "manual", b["grp"], b["symbol"], "SELL", b["qty"], p, f"{x}T00:00:00+05:30").rowcount
+    if not done: raise AppError("Yeh trade pehle se band hai.")
 
 
 def delete_manual(d):
     b = manual_group(d.get("key"))
     with core.transaction(): run("DELETE FROM journal_fills WHERE grp=? AND source='manual'", b["grp"]); run("DELETE FROM journal_notes WHERE k=?", d["key"])
+
+
+def stamp(v):
+    """Groww times as IST ISO text. Anything unreadable becomes 'now', so one odd row cannot break the page."""
+    try:
+        x = dt.datetime.fromtimestamp(v / 1000 if v > 1e11 else v, core.IST) if isinstance(v, (int, float)) else dt.datetime.fromisoformat(str(v).strip().replace(" ", "T").replace("Z", "+00:00"))
+        x = x.replace(tzinfo=core.IST) if x.tzinfo is None else x.astimezone(core.IST)
+    except (ValueError, OverflowError, OSError): x = now()
+    return x.isoformat(timespec="seconds")
 
 
 def sync():
@@ -155,9 +169,8 @@ def sync():
     for o in live.all_orders():
         try: q, p = int(float(o.get("filled_quantity") or 0)), float(o.get("average_fill_price") or 0)
         except (TypeError, ValueError): continue
-        if q <= 0 or p <= 0 or o.get("product") != "CNC" or o.get("transaction_type") not in ("BUY", "SELL") or not o.get("groww_order_id"): continue
-        at = str(o.get("exchange_time") or o.get("created_at") or now().isoformat(timespec="seconds"))[:19].replace(" ", "T")
-        run("INSERT INTO journal_fills VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET qty=excluded.qty, price=excluded.price", str(o["groww_order_id"]), "live", o["trading_symbol"], o["trading_symbol"], o["transaction_type"], q, p, at + "+05:30"); n += 1
+        if q <= 0 or p <= 0 or o.get("product") != "CNC" or o.get("transaction_type") not in ("BUY", "SELL") or not o.get("groww_order_id") or not o.get("trading_symbol"): continue
+        run("INSERT INTO journal_fills VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET qty=excluded.qty, price=excluded.price", str(o["groww_order_id"]), "live", o["trading_symbol"], o["trading_symbol"], o["transaction_type"], q, p, stamp(o.get("exchange_time") or o.get("created_at"))); n += 1
     core.kv_set("journal_sync", now().isoformat(timespec="seconds")); return n
 
 
