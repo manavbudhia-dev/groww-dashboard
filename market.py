@@ -1,9 +1,10 @@
-"""Prices and account access. Groww when keys are set, Yahoo Finance (delayed) as the no-keys fallback for data only."""
+"""Prices and account access, all from the Groww API."""
 import csv, datetime as dt, io, json, threading, time
 import requests
 import core
 from core import AppError, DATA, IST, env, now
 
+BLOCKED = "Groww ne is data ki ijazat nahi di. Groww par Trading API subscription active hai ya nahi, check karo."
 INSTR_URL = "https://growwapi-assets.groww.in/instruments/instrument.csv"
 
 
@@ -62,36 +63,6 @@ def day_of(ts):
     return str(ts)[:10]
 
 
-class Yahoo:
-    name, label = "yahoo", "Yahoo Finance (delayed)"
-
-    def quote(self, sym):
-        import yfinance as yf
-        try:
-            t = yf.Ticker(sym + ".NS")
-            m = t.history(period="1d", interval="1m", auto_adjust=False)
-            d = t.history(period="5d", auto_adjust=False)
-            if not len(d):
-                raise ValueError("empty")
-            src = m if len(m) else d
-            ts = src.index[-1].to_pydatetime().astimezone(IST)
-            ltp = float(src["Close"].iloc[-1]); last_day = d.index[-1].strftime("%Y-%m-%d")
-            prev = float(d["Close"].iloc[-2 if last_day == ts.strftime("%Y-%m-%d") and len(d) > 1 else -1])
-            r = d.iloc[-1]
-            return dict(symbol=sym, ltp=round(ltp, 2), prev=round(prev, 2), open=float(r["Open"]), high=float(r["High"]), low=float(r["Low"]), ts=ts.isoformat())
-        except Exception as e:
-            raise AppError(f"{sym} ka price Yahoo se nahi mila ({type(e).__name__}).")
-
-    def daily(self, sym, start, end):
-        import yfinance as yf
-        try:
-            h = yf.Ticker(sym + ".NS").history(start=start, end=(dt.date.fromisoformat(end) + dt.timedelta(1)).isoformat(), auto_adjust=False)
-        except Exception as e:
-            raise AppError(f"{sym} ka history Yahoo se nahi mila ({type(e).__name__}).")
-        h = h.dropna(subset=["Open", "High", "Low", "Close"])
-        return [[i.strftime("%Y-%m-%d"), float(r.Open), float(r.High), float(r.Low), float(r.Close), int(r.Volume or 0)] for i, r in h.iterrows()]
-
-
 class Groww:
     name, label = "groww", "Groww API"
 
@@ -137,7 +108,7 @@ class Groww:
                     self.last_try = 0
                     continue
                 if type(e).__name__ == "GrowwAPIAuthorisationException" or "forbidden" in str(getattr(e, "msg", "")).lower():
-                    raise DataBlocked("Groww ne is data ki ijazat nahi di. Groww par Trading API subscription active hai ya nahi, check karo.")
+                    raise DataBlocked(BLOCKED)
                 raise AppError(f"Groww: {explain(e)}")
 
     def quote(self, sym):
@@ -177,37 +148,31 @@ def explain(e):
     return known.get(n) or msg or n
 
 
-GROWW, YAHOO = Groww(), Yahoo()
+GROWW = Groww()
 _quotes, _qlock = {}, threading.Lock()
-
-
-_blocked = {}      # kind ("quote" / "daily") -> time Groww refused it; tried again after 15 minutes
+_blocked = {}      # kind ("quote" / "daily") -> time Groww refused it; asked again after a minute
 
 
 def blocked(kind="quote"):
-    return time.time() - _blocked.get(kind, -1e9) < 900
+    return time.time() - _blocked.get(kind, -1e9) < 60
 
 
-def source(kind="quote"):
-    """Where backtest and paper data come from. Live order checks always ask Groww directly, never this."""
-    return GROWW if GROWW.configured() and not blocked(kind) else YAHOO
+def guarded(kind, fn, *a):
+    if blocked(kind): raise DataBlocked(BLOCKED)
+    try: r = fn(*a)
+    except DataBlocked:
+        _blocked[kind] = time.time(); raise
+    _blocked.pop(kind, None); return r
 
 
-def quote(sym, max_age=None):
-    s = source(); max_age = max_age if max_age is not None else (2 if s.name == "groww" else 25)
-    k = (s.name, sym)
+def quote(sym, max_age=2):
     with _qlock:
-        hit = _quotes.get(k)
+        hit = _quotes.get(sym)
     if hit and time.time() - hit[0] < max_age:
         return hit[1]
-    try:
-        q = s.quote(sym)
-    except DataBlocked:
-        _blocked["quote"] = time.time()
-        return quote(sym, max_age)
-    q["source"] = s.label
+    q = guarded("quote", GROWW.quote, sym); q["source"] = GROWW.label
     with _qlock:
-        _quotes[k] = (time.time(), q)
+        _quotes[sym] = (time.time(), q)
     return q
 
 
@@ -218,18 +183,13 @@ def traded_today(q):
 
 def daily(sym, start, end):
     """Completed daily candles [date,o,h,l,c,v]; today's unfinished candle is dropped."""
-    INSTR.get(sym); s, today = source("daily"), now().strftime("%Y-%m-%d")
-    done = now().time() >= dt.time(16, 0)
-    k = f"{s.name}|{sym}|{start}|{end}|{done}"
+    INSTR.get(sym); today, done = now().strftime("%Y-%m-%d"), now().time() >= dt.time(16, 0)
+    k = f"groww|{sym}|{start}|{end}|{done}"
     r = core.rows("SELECT v FROM candles WHERE k=? AND day=?", k, today)
     if r:
-        return json.loads(r[0]["v"]), s.label
-    try:
-        c = [x for x in s.daily(sym, start, end) if x[0] < today or done]
-    except DataBlocked:
-        _blocked["daily"] = time.time()
-        return daily(sym, start, end)
+        return json.loads(r[0]["v"]), GROWW.label
+    c = [x for x in guarded("daily", GROWW.daily, sym, start, end) if x[0] < today or done]
     if c:
         core.run("DELETE FROM candles WHERE day<>?", today)
         core.run("INSERT OR REPLACE INTO candles VALUES(?,?,?)", k, today, json.dumps(c))
-    return c, s.label
+    return c, GROWW.label

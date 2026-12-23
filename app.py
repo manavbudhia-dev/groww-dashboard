@@ -5,7 +5,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-import access, backtest as bt, core, live, market, paper
+import access, backtest as bt, core, journal, live, market, paper
 from core import AppError
 
 PORT = int(os.environ.get("DASH_PORT", "8321"))
@@ -14,7 +14,7 @@ LOCAL = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 @asynccontextmanager
 async def life(app):
-    threading.Thread(target=market.INSTR.load, daemon=True).start(); paper.start(); yield
+    threading.Thread(target=market.INSTR.load, daemon=True).start(); paper.start(); journal.start(); yield
 
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
@@ -44,7 +44,7 @@ async def other_error(_, e): return JSONResponse({"error": f"App me gadbad hui (
 
 
 @app.get("/api/status")
-def status(): return dict(source=market.source().label, is_groww=market.source().name == "groww", data_blocked=market.GROWW.configured() and market.blocked(), time=core.now().isoformat(timespec="seconds"), live=live.status())
+def status(): return dict(configured=market.GROWW.configured(), data_blocked=market.blocked(), time=core.now().isoformat(timespec="seconds"), live=live.status())
 
 
 @app.post("/api/connect")
@@ -144,14 +144,35 @@ def paper_order(d: dict = Body()): return paper.place(d)
 def paper_cancel(d: dict = Body()): paper.cancel(d.get("id")); return {}
 
 
-@app.post("/api/paper/learn")
-def paper_learn(d: dict = Body()): core.run("UPDATE paper_orders SET learn=? WHERE id=?", str(d.get("text") or "")[:400], d.get("id")); return {}
-
-
 @app.post("/api/paper/reset")
 def paper_reset(d: dict = Body()):
     if d.get("confirm") != "RESET": raise AppError("Confirm nahi hua.")
     paper.reset(); return {}
+
+
+# ---- journal ----
+@app.get("/api/journal")
+def journal_get(source: str = "all"): return journal.view(source)
+
+
+@app.post("/api/journal/save")
+def journal_save(d: dict = Body()): journal.save(d); return {}
+
+
+@app.post("/api/journal/add")
+def journal_add(d: dict = Body()): return dict(key=journal.add_manual(d))
+
+
+@app.post("/api/journal/close")
+def journal_close(d: dict = Body()): journal.close_manual(d); return {}
+
+
+@app.post("/api/journal/delete")
+def journal_delete(d: dict = Body()): journal.delete_manual(d); return {}
+
+
+@app.post("/api/journal/sync")
+def journal_sync(): return dict(count=journal.sync())
 
 
 # ---- live ----

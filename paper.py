@@ -120,13 +120,14 @@ def reset():
     with core.transaction():
         for t in ("paper_orders", "paper_holdings", "paper_equity"): run(f"DELETE FROM {t}")
         kv_set("paper_cash", START)
+        run("DELETE FROM journal_notes WHERE k LIKE 'paper|%'")      # order ids restart, so old notes must not attach to new trades
 
 
 def loop():
     while True:
         try: match()
         except Exception as e: print("paper loop:", type(e).__name__, e)
-        time.sleep(5 if market.source().name == "groww" else 30)
+        time.sleep(5)
 
 
 def start(): threading.Thread(target=loop, daemon=True).start()

@@ -9,7 +9,7 @@ Python 3.10 se 3.13 chahiye ([python.org](https://www.python.org/downloads/)).
 - **Windows:** `run.bat` par double-click karo.
 - **Mac / Linux:** terminal me is folder ke andar `bash run.sh` chalao.
 
-Pehli baar install me kuch minute lagte hain. Phir browser me http://127.0.0.1:8321 khulega. Bina Groww keys ke bhi Backtest aur Paper Trading chalte hain (Yahoo Finance ke delayed prices par).
+Pehli baar install me kuch minute lagte hain. Phir browser me http://127.0.0.1:8321 khulega. Prices, Backtest aur Paper Trading ke liye Groww keys aur active Trading API subscription chahiye; Journal bina iske bhi chalta hai.
 
 ## Groww jodna
 
@@ -30,6 +30,12 @@ lock kholo (15 minute) → order check karo → confirm karo.
 - App khud se koi order nahi lagata. Backtest ki strategy live order me nahi badalti.
 - Jawab na aaye to status UNKNOWN dikhta hai aur app dobara order nahi bhejta. Groww app me order list dekho.
 - App ki limits sirf isi app ke orders ginti hain, Groww app se lagaye orders nahi.
+
+## Trade Journal
+
+- Paper trades apne aap aate hain. Groww ke aaj ke delivery orders har 10 minute me (market ke samay) apne aap aate hain, ya button se. Purane trades "+ Trade likho" se jodo.
+- Groww API sirf aaj ke orders deta hai, isliye jis din app band tha us din ke trades haath se likhne honge.
+- P&L me charges ka andaza shamil hai. R = kamai ÷ plan kiya hua risk (stop-loss likhne par).
 
 ## Simplifications
 

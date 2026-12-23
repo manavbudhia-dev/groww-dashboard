@@ -3,7 +3,7 @@ from pathlib import Path
 os.environ.update(DASH_DATA_DIR=tempfile.mkdtemp(), GROWW_API_KEY="", GROWW_TOTP_SECRET="", GROWW_API_SECRET="", LIVE_TRADING="off", LIVE_MAX_ORDER_VALUE="5000", LIVE_MAX_DAILY_VALUE="9000", LIVE_MAX_DAILY_ORDERS="3")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
-import backtest as bt, core, live, market, paper
+import backtest as bt, core, journal, live, market, paper
 from core import AppError, IST, charges
 
 OPEN = dt.datetime(2026, 12, 23, 11, 0, tzinfo=IST)      # a Wednesday
@@ -28,9 +28,9 @@ class API:
 @pytest.fixture(autouse=True)
 def world(monkeypatch):
     api = API(); Clock.t = OPEN
-    for m in (core, market, paper, live): monkeypatch.setattr(m, "now", lambda: Clock.t)
+    for m in (core, market, paper, live, journal): monkeypatch.setattr(m, "now", lambda: Clock.t)
     monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="Abc", groww="NSE-ABC", tick=0.05, buy=True, sell=True)})
-    monkeypatch.setattr(market.GROWW, "api", api); monkeypatch.setattr(market, "source", lambda kind="quote": market.GROWW)
+    monkeypatch.setattr(market.GROWW, "api", api); market._blocked.clear(); core.run("DELETE FROM journal_fills"); core.run("DELETE FROM journal_notes")
     monkeypatch.setattr(market, "quote", lambda s, max_age=None: market.GROWW.quote(s)); monkeypatch.setattr(live.time, "sleep", lambda s: None)
     monkeypatch.setenv("GROWW_API_KEY", "k"); monkeypatch.setenv("GROWW_TOTP_SECRET", "s"); monkeypatch.setenv("LIVE_TRADING", "off")
     paper.reset(); core.run("DELETE FROM live_log"); live.disarm(); return api
@@ -166,15 +166,39 @@ def test_public_mode_needs_valid_token(world, monkeypatch):
     for path in ("/", "/static/app.js", "/api/status"): assert c.get(path, headers={"X-Dash": "1"}).status_code == 403
     assert c.get("/api/status", headers={"X-Dash": "1", "Host": "127.0.0.1:8321"}).status_code == 403 and c.get("/healthz").json() == {"ok": True}
 
-def test_blocked_data_falls_back_but_live_does_not(world, monkeypatch):
+def test_refused_data_is_an_error_not_a_guess(world, monkeypatch):
     from growwapi.groww.exceptions import GrowwAPIException
-    monkeypatch.undo(); monkeypatch.setenv("GROWW_API_KEY", "k"); monkeypatch.setenv("GROWW_TOTP_SECRET", "s"); market._blocked.clear(); market._quotes.clear()
-    monkeypatch.setattr(market.GROWW, "api", world); monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="A", groww="NSE-ABC", tick=.05, buy=True, sell=True)})
-    def no(**k): raise GrowwAPIException(code="403", msg="Access forbidden for this request.")
+    n = []
+    def no(**k): n.append(1); raise GrowwAPIException(code="403", msg="Access forbidden for this request.")
     world.get_quote = world.get_historical_candles = no
-    monkeypatch.setattr(market.YAHOO, "quote", lambda s: dict(symbol=s, ltp=5.0, ts=None)); monkeypatch.setattr(market.YAHOO, "daily", lambda *a: [["2024-01-01", 1, 1, 1, 1, 1]])
-    assert market.source().name == "groww" and "Yahoo" in market.quote("ABC")["source"] and market.source().name == "yahoo" and market.source("daily").name == "groww"
-    assert "Yahoo" in market.daily("ABC", "2024-01-01", "2024-02-01")[1]
-    monkeypatch.setenv("LIVE_TRADING", "on"); live.arm("ASLI PAISA")
-    with pytest.raises(market.DataBlocked): live.preview(ORDER)
-    live.disarm(); market._blocked.clear()
+    for _ in range(3):
+        with pytest.raises(market.DataBlocked): market.guarded("quote", market.GROWW.quote, "ABC")
+    assert len(n) == 1 and market.blocked() and not market.blocked("daily")          # does not hammer Groww
+    with pytest.raises(market.DataBlocked): market.daily("ABC", "2024-01-01", "2024-02-01")
+    assert not any("yahoo" in f.read_text("utf8").lower() or "yfinance" in f.read_text("utf8") for f in core.ROOT.glob("*.py"))
+
+# ---- journal ----
+def test_journal_paper_trip_matches_paper_pnl(world):
+    buy(why="breakout"); world.ltp = 105; buy(qty=5); world.ltp = 110
+    a = paper.place(dict(symbol="ABC", side="SELL", type="MARKET", qty=6)); t, = journal.trips(); assert not t["closed"] and t["open_qty"] == 9
+    b = paper.place(dict(symbol="ABC", side="SELL", type="MARKET", qty=9)); t, = journal.trips()
+    assert t["closed"] and t["pnl"] == pytest.approx(a["pnl"] + b["pnl"], abs=.02) and t["reason"] == "breakout" and t["qty"] == 15
+    journal.save(dict(key=t["key"], stop=95, target=120, setup="Breakout", mistakes=["Jaldi becha", "bogus"], learning="x", rating=9)); t, = journal.trips()
+    assert t["r"] == pytest.approx(t["pnl"] / ((t["entry"] - 95) * 15), abs=.01) and t["mistakes"] == ["Jaldi becha"] and t["rating"] == 5
+    with pytest.raises(AppError): journal.save(dict(key=t["key"], stop=500))
+    buy(); assert len(journal.trips()) == 2; paper.reset(); buy(); t, = journal.trips(); assert t["learning"] == "" and t["setup"] == ""
+def test_journal_manual(world):
+    k = journal.add_manual(dict(symbol="abc", qty=10, buy_price=100, buy_date="2026-12-01")); k2 = journal.add_manual(dict(symbol="ABC", qty=1, buy_price=50, buy_date="2026-12-02", sell_price=40, sell_date="2026-12-02"))
+    with pytest.raises(AppError): journal.close_manual(dict(key=k, price=110, date="2026-11-01"))
+    journal.close_manual(dict(key=k, price=110, date="2026-12-10")); T = {t["key"]: t for t in journal.trips()}
+    assert T[k]["pnl"] == pytest.approx(100 - charges("BUY", 1000)["total"] - charges("SELL", 1100)["total"], abs=.01) and T[k]["days"] == 9 and T[k2]["pnl"] < 0
+    v = journal.view("manual"); assert v["days"]["2026-12-10"]["n"] == 1 and v["stats"]["closed"] == 2 and journal.view("paper")["stats"]["closed"] == 0
+    for f in (journal.close_manual, journal.delete_manual):
+        with pytest.raises(AppError): f(dict(key="live|ABC|G1", price=1, date="2026-12-10"))
+    journal.delete_manual(dict(key=k)); assert len(journal.trips()) == 1
+def test_journal_groww_sync(world):
+    o = dict(groww_order_id="G1", trading_symbol="ABC", transaction_type="BUY", product="CNC", filled_quantity=4, average_fill_price=100, exchange_time="2026-12-23T10:00:00", order_status="EXECUTED")
+    L = [o, o | dict(groww_order_id="G2", filled_quantity=0), o | dict(groww_order_id="G3", product="MIS")]; world.get_order_list = lambda **k: dict(order_list=L)
+    assert journal.sync() == 1; L[0] = o | dict(filled_quantity=10); journal.sync(); t, = journal.trips(); assert t["qty"] == 10
+    L.append(o | dict(groww_order_id="G4", transaction_type="SELL", filled_quantity=10, average_fill_price=120, exchange_time="2026-12-23T11:00:00")); journal.sync(); t, = journal.trips(); assert t["closed"] and t["pnl"] > 0
+    L.append(o | dict(groww_order_id="G5", trading_symbol="OLD", transaction_type="SELL")); journal.sync(); t = [t for t in journal.trips() if t["symbol"] == "OLD"][0]; assert t["orphan"] and t["pnl"] is None and not world.sent
