@@ -6,8 +6,8 @@ Aap -> Cloudflare (login) -> Tunnel -> Oracle server 127.0.0.1:8321 -> Groww
 
 Server par koi web port nahi khulta. Login do jagah check hota hai: Cloudflare Access par, aur app ke andar dobara. Login settings adhoori hon to app domain par chalu hi nahi hota.
 
-## 1. Oracle: IP pakka karo
-Oracle Console -> Compute -> Instance -> Attached VNICs -> IP administration: public IP ko **Reserved** banao. Yahi IP baad me Groww me static IP ke roop me jodna hai. "Ephemeral" IP instance band karne par badal sakta hai.
+## 1. Oracle: IP
+Server ka public IP hi Groww me static IP ke roop me judega. Oracle ka **Ephemeral** IP bhi chalega: instance stop/start ya reboot karne par wahi rehta hai. Woh tab jaata hai jab instance delete (terminate) ho ya aap IP khud hatao. Chalte server par IP mat badlo: us IP par tiki baaki websites band ho jayengi. Bilkul naya server ho to shuru se **Reserved** IP lena behtar hai.
 
 ## 2. Code server par lao
 ```bash
@@ -37,7 +37,7 @@ bash ~/groww-dashboard/deploy/install.sh
 Incognito window me domain kholo: Cloudflare ka login aana chahiye, dashboard seedha nahi.
 
 ## 5. Groww (API lene ke baad)
-1. API Keys page par TOTP token banao aur server ka Reserved IP "Add static IP" me jodo.
+1. API Keys page par TOTP token banao aur server ka public IP "Add static IP" me jodo.
 2. Server ki `.env` me `GROWW_API_KEY` aur `GROWW_TOTP_SECRET` daalo. `LIVE_TRADING=off` hi rehne do.
 3. `sudo systemctl restart groww-dashboard`, phir Settings -> "Connection test karo".
 
