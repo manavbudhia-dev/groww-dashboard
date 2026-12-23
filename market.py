@@ -51,6 +51,10 @@ class Instruments:
 INSTR = Instruments()
 
 
+class DataBlocked(AppError):
+    """Groww login works but this kind of data is not allowed for the account (usually no active data subscription)."""
+
+
 def day_of(ts):
     """Groww candles carry 'yyyy-MM-dd HH:mm:ss' (or epoch seconds in the older shape)."""
     if isinstance(ts, (int, float)):
@@ -132,6 +136,8 @@ class Groww:
                 if type(e).__name__ == "GrowwAPIAuthenticationException" and not attempt:
                     self.last_try = 0
                     continue
+                if type(e).__name__ == "GrowwAPIAuthorisationException" or "forbidden" in str(getattr(e, "msg", "")).lower():
+                    raise DataBlocked("Groww ne is data ki ijazat nahi di. Groww par Trading API subscription active hai ya nahi, check karo.")
                 raise AppError(f"Groww: {explain(e)}")
 
     def quote(self, sym):
@@ -175,8 +181,16 @@ GROWW, YAHOO = Groww(), Yahoo()
 _quotes, _qlock = {}, threading.Lock()
 
 
-def source():
-    return GROWW if GROWW.configured() else YAHOO
+_blocked = {}      # kind ("quote" / "daily") -> time Groww refused it; tried again after 15 minutes
+
+
+def blocked(kind="quote"):
+    return time.time() - _blocked.get(kind, -1e9) < 900
+
+
+def source(kind="quote"):
+    """Where backtest and paper data come from. Live order checks always ask Groww directly, never this."""
+    return GROWW if GROWW.configured() and not blocked(kind) else YAHOO
 
 
 def quote(sym, max_age=None):
@@ -186,7 +200,12 @@ def quote(sym, max_age=None):
         hit = _quotes.get(k)
     if hit and time.time() - hit[0] < max_age:
         return hit[1]
-    q = s.quote(sym); q["source"] = s.label
+    try:
+        q = s.quote(sym)
+    except DataBlocked:
+        _blocked["quote"] = time.time()
+        return quote(sym, max_age)
+    q["source"] = s.label
     with _qlock:
         _quotes[k] = (time.time(), q)
     return q
@@ -199,13 +218,17 @@ def traded_today(q):
 
 def daily(sym, start, end):
     """Completed daily candles [date,o,h,l,c,v]; today's unfinished candle is dropped."""
-    INSTR.get(sym); s, today = source(), now().strftime("%Y-%m-%d")
+    INSTR.get(sym); s, today = source("daily"), now().strftime("%Y-%m-%d")
     done = now().time() >= dt.time(16, 0)
     k = f"{s.name}|{sym}|{start}|{end}|{done}"
     r = core.rows("SELECT v FROM candles WHERE k=? AND day=?", k, today)
     if r:
         return json.loads(r[0]["v"]), s.label
-    c = [x for x in s.daily(sym, start, end) if x[0] < today or done]
+    try:
+        c = [x for x in s.daily(sym, start, end) if x[0] < today or done]
+    except DataBlocked:
+        _blocked["daily"] = time.time()
+        return daily(sym, start, end)
     if c:
         core.run("DELETE FROM candles WHERE day<>?", today)
         core.run("INSERT OR REPLACE INTO candles VALUES(?,?,?)", k, today, json.dumps(c))

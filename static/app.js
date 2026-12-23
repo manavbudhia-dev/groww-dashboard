@@ -63,7 +63,7 @@ async function show() {
   try { await getStatus(); if (my === gen) await VIEW[cur](my); } catch (e) { if (my === gen) $('#main').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
 }
 const every = (my, ms, fn) => { timer = setInterval(() => { if (my !== gen) return clearInterval(timer); if (!document.hidden) fn().catch(() => {}); }, ms); };
-const srcNote = () => S.is_groww ? '' : `<div class="note">Groww abhi connect nahi hai, isliye prices Yahoo Finance se aa rahe hain (kuch minute late). Backtest aur paper trading chalenge. <a href="#settings">Groww connect karo</a></div>`;
+const srcNote = () => S.is_groww ? '' : S.data_blocked ? `<div class="note">Groww login chal raha hai, par Groww ne live prices ki ijazat nahi di. Aam taur par Trading API subscription active na hone par aisa hota hai. Tab tak prices Yahoo Finance se aa rahe hain (kuch minute late).</div>` : `<div class="note">Groww abhi connect nahi hai, isliye prices Yahoo Finance se aa rahe hain (kuch minute late). Backtest aur paper trading chalenge. <a href="#settings">Groww connect karo</a></div>`;
 const VIEW = {};
 
 /* dashboard */
@@ -200,6 +200,6 @@ VIEW.settings = async () => {
     <div class="card"><h3>Groww kaise jodein</h3><ol><li>Groww par Trading API subscription lo (paid hai): <a href="https://groww.in/trade-api" target="_blank" rel="noopener">groww.in/trade-api</a></li><li><a href="https://groww.in/trade-api/api-keys" target="_blank" rel="noopener">API Keys page</a> par "Generate TOTP token" dabao.</li><li>App ke folder me <code>.env.example</code> ko <code>.env</code> naam se copy karo aur token <code>GROWW_API_KEY</code> me, secret <code>GROWW_TOTP_SECRET</code> me daalo.</li><li>App band karke dobara chalao, phir neeche ka button dabao.</li></ol><button class="btn pri" id="cn" ${L.configured ? '' : 'disabled'}>Connection test karo</button></div>
     <div class="card"><h3>Live trading se pehle</h3><ol><li>Groww asli order sirf aapke registered <b>static IP</b> se leta hai. App Oracle server par hai to server ka public IP yahi kaam karta hai. Ghar ke computer par ho to internet provider se static IP lena padega. Use API Keys page par "Add static IP" se jodo.</li><li><code>.env</code> me <code>LIVE_TRADING=on</code> karo aur apni limits chuno.</li><li>Live page par lock kholo, phir har order ko alag se confirm karo.</li></ol><p class="sm mu">Yeh app khud se koi asli order nahi lagata. Backtest ya paper strategy live order me nahi badalti.</p></div>
     <p class="sm mu">Sirf seekhne aur apne upyog ke liye. Investment advice nahi. Purana result aage ke faayde ki guarantee nahi hai.</p>`;
-  $('#cn').onclick = e => busy(e.target, async () => { try { await api('connect', {}); toast('Groww login ho gaya.'); } finally { show(); } });
+  $('#cn').onclick = e => busy(e.target, async () => { try { const r = await api('connect', {}); toast(r.data_blocked ? 'Login OK, par Groww ne live prices ki ijazat nahi di.' : 'Groww login aur prices dono chal rahe hain.', r.data_blocked); } finally { show(); } });
 };
 window.addEventListener('hashchange', show); show();

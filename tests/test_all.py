@@ -30,7 +30,7 @@ def world(monkeypatch):
     api = API(); Clock.t = OPEN
     for m in (core, market, paper, live): monkeypatch.setattr(m, "now", lambda: Clock.t)
     monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="Abc", groww="NSE-ABC", tick=0.05, buy=True, sell=True)})
-    monkeypatch.setattr(market.GROWW, "api", api); monkeypatch.setattr(market, "source", lambda: market.GROWW)
+    monkeypatch.setattr(market.GROWW, "api", api); monkeypatch.setattr(market, "source", lambda kind="quote": market.GROWW)
     monkeypatch.setattr(market, "quote", lambda s, max_age=None: market.GROWW.quote(s)); monkeypatch.setattr(live.time, "sleep", lambda s: None)
     monkeypatch.setenv("GROWW_API_KEY", "k"); monkeypatch.setenv("GROWW_TOTP_SECRET", "s"); monkeypatch.setenv("LIVE_TRADING", "off")
     paper.reset(); core.run("DELETE FROM live_log"); live.disarm(); return api
@@ -165,3 +165,16 @@ def test_public_mode_needs_valid_token(world, monkeypatch):
     assert {get(other), get(aud=["x"]), get(iss="https://evil.cloudflareaccess.com"), get(email="you@example.com"), get(exp=n - 5)} == {403}
     for path in ("/", "/static/app.js", "/api/status"): assert c.get(path, headers={"X-Dash": "1"}).status_code == 403
     assert c.get("/api/status", headers={"X-Dash": "1", "Host": "127.0.0.1:8321"}).status_code == 403 and c.get("/healthz").json() == {"ok": True}
+
+def test_blocked_data_falls_back_but_live_does_not(world, monkeypatch):
+    from growwapi.groww.exceptions import GrowwAPIException
+    monkeypatch.undo(); monkeypatch.setenv("GROWW_API_KEY", "k"); monkeypatch.setenv("GROWW_TOTP_SECRET", "s"); market._blocked.clear(); market._quotes.clear()
+    monkeypatch.setattr(market.GROWW, "api", world); monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="A", groww="NSE-ABC", tick=.05, buy=True, sell=True)})
+    def no(**k): raise GrowwAPIException(code="403", msg="Access forbidden for this request.")
+    world.get_quote = world.get_historical_candles = no
+    monkeypatch.setattr(market.YAHOO, "quote", lambda s: dict(symbol=s, ltp=5.0, ts=None)); monkeypatch.setattr(market.YAHOO, "daily", lambda *a: [["2024-01-01", 1, 1, 1, 1, 1]])
+    assert market.source().name == "groww" and "Yahoo" in market.quote("ABC")["source"] and market.source().name == "yahoo" and market.source("daily").name == "groww"
+    assert "Yahoo" in market.daily("ABC", "2024-01-01", "2024-02-01")[1]
+    monkeypatch.setenv("LIVE_TRADING", "on"); live.arm("ASLI PAISA")
+    with pytest.raises(market.DataBlocked): live.preview(ORDER)
+    live.disarm(); market._blocked.clear()

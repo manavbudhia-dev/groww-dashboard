@@ -44,11 +44,15 @@ async def other_error(_, e): return JSONResponse({"error": f"App me gadbad hui (
 
 
 @app.get("/api/status")
-def status(): return dict(source=market.source().label, is_groww=market.source().name == "groww", time=core.now().isoformat(timespec="seconds"), live=live.status())
+def status(): return dict(source=market.source().label, is_groww=market.source().name == "groww", data_blocked=market.GROWW.configured() and market.blocked(), time=core.now().isoformat(timespec="seconds"), live=live.status())
 
 
 @app.post("/api/connect")
-def connect(): market.GROWW.connect(force=True); return status()
+def connect():
+    market.GROWW.connect(force=True); market._blocked.clear()
+    try: market.quote("RELIANCE", 0)      # finds out right away whether live prices are allowed
+    except AppError: pass
+    return status()
 
 
 @app.get("/api/search")
