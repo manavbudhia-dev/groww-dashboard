@@ -38,8 +38,8 @@ Incognito window me domain kholo: Cloudflare ka login aana chahiye, dashboard se
 
 ## 5. Groww (API lene ke baad)
 1. API Keys page par TOTP token banao aur server ka public IP "Add static IP" me jodo.
-2. Server ki `.env` me `GROWW_API_KEY` aur `GROWW_TOTP_SECRET` daalo. `LIVE_TRADING=off` hi rehne do.
-3. `sudo systemctl restart groww-dashboard`, phir Settings -> "Connection test karo".
+2. Server par `bash ~/groww-dashboard/deploy/set-groww-keys.sh` chalao: token aur secret poochega (chhupa kar), save karega aur login test karega. `LIVE_TRADING=off` hi rehta hai.
+3. Site par Settings -> "Connection test karo".
 
 ## Kaam ke commands
 - Update: `cd ~/groww-dashboard && git pull && bash deploy/install.sh` (`.env` aur `data/` bane rehte hain)
