@@ -18,6 +18,8 @@ bash ~/groww-dashboard/deploy/install.sh
 ```
 Repo public hai: keys sirf `/opt/groww-dashboard/.env` me daalo, repo ke folder me kabhi nahi. Repo ko private karo to server ko read-only [deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys) deni hogi.
 
+**Ek hi script se sab** (Cloudflare par app aur tunnel ban jane ke baad): `bash ~/groww-dashboard/deploy/go-live.sh DOMAIN TEAM.cloudflareaccess.com AUD EMAIL`
+
 ## 3. Cloudflare: login pehle, domain baad me
 Zero Trust dashboard me (domain pehle se Cloudflare par hona chahiye):
 
