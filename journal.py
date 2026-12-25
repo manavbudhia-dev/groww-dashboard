@@ -125,7 +125,7 @@ def day(v, label):
 
 def add_manual(d):
     from paper import price, whole
-    s = market.INSTR.get(d.get("symbol"))["symbol"]; q, bp, bd = whole(d.get("qty")), price(d.get("buy_price"), "Kharid price"), day(d.get("buy_date"), "Kharid date"); g = uuid.uuid4().hex[:12]; sell = None
+    s = market.INSTR.get(d.get("symbol"))["symbol"]; q, bp, bd = whole(d.get("qty")), price(d.get("buy_price"), "Kharid price"), day(d.get("buy_date"), "Kharid date"); g = f"{time.time_ns():016x}{uuid.uuid4().hex[:4]}"; sell = None      # ids sort in the order typed: same-day trades have no clock time
     if d.get("sell_price") not in (None, ""): sell = (price(d["sell_price"], "Bechne ka price"), day(d.get("sell_date"), "Bechne ki date"))
     if sell and sell[1] < bd: raise AppError("Bechne ki date kharid se pehle ki hai.")
     with core.transaction():

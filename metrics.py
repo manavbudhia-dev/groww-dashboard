@@ -52,7 +52,7 @@ def view(source, period):
     brief = lambda t: dict(symbol=t["symbol"], pnl=t["pnl"], pct=t["pct"], closed=t["closed"]) if t else None; aw, al = s(W) / len(W) if W else None, -s(L) / len(L) if L else None; dn = [x["net"] for x in days.values()]
     return dict(source=source, period=period, gross=r(gross), charges=r(ch), net=r(net), sales=len(ev), trades=len(C), wins=len(W), losses=len(L), open=sum(1 for t in T if not t["closed"]), unknown=sum(1 for t in T if t["orphan"]),
                 win_rate=round(len(W) / len(C) * 100) if C else None, profit=r(s(W)), loss=r(-s(L)), profit_factor=r(s(W) / -s(L)) if L and s(L) < 0 else None, avg_win=r(aw), avg_loss=r(al), payoff=r(aw / al) if aw and al else None,
-                expectancy=r(s(C) / len(C)) if C else None, drawdown=r(drawdown(e["net"] for e in ev)), best=brief(max(C, key=lambda t: t["pnl"], default=None)), worst=brief(min(C, key=lambda t: t["pnl"], default=None)),
+                expectancy=r(s(C) / len(C)) if C else None, drawdown=r(drawdown(days[d]["net"] for d in sorted(days))), best=brief(max(C, key=lambda t: t["pnl"], default=None)), worst=brief(min(C, key=lambda t: t["pnl"], default=None)),
                 hold_win=r(sum(t["days"] for t in W) / len(W)) if W else None, hold_loss=r(sum(t["days"] for t in L) / len(L)) if L else None, streak=streaks([t["pnl"] > 0 for t in C]), green_days=sum(1 for x in dn if x > 0), red_days=sum(1 for x in dn if x < 0),
                 days=[[d, days[d]["net"]] for d in sorted(days)], curve=curve, months=[dict(v, month=k) for k, v in sorted(group(ev, lambda e: e["at"][:7]).items(), reverse=True)][:12],
                 symbols=sorted((dict(v, symbol=k) for k, v in group(ev, lambda e: e["symbol"]).items()), key=lambda x: -x["net"]))

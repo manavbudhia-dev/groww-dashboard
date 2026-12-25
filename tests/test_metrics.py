@@ -22,3 +22,9 @@ def test_drawdown_and_streaks(): assert metrics.drawdown([100, -30, -50, 20, 200
 def test_unknown_buy_and_missing_price_are_not_guessed(world):
     core.run("INSERT INTO journal_fills VALUES('Z','live','OLD','OLD','SELL',5,100,'2026-12-20T10:00:00+05:30')"); m = metrics.view("live", "all"); assert m["net"] == 0 and m["unknown"] == 1 and m["trades"] == 0
     man(1, 10, "2026-12-01"); world.ltp = 0; o = metrics.open_pnl("manual"); assert o["pnl"] is None and o["missing"] == ["ABC"]
+def test_same_day_trades_give_the_same_numbers_every_time(world):
+    seen = set()
+    for _ in range(12):
+        core.run("DELETE FROM journal_fills"); man(10, 100, "2026-12-01", 150, "2026-12-10"); man(10, 100, "2026-12-01", 110, "2026-12-14"); man(10, 100, "2026-12-01", 60, "2026-12-14")
+        m = metrics.view("manual", "all"); seen.add((m["drawdown"], m["streak"]["now"], m["streak"]["win"]))
+    assert len(seen) == 1 and seen.pop()[1:] == (-1, 2)
