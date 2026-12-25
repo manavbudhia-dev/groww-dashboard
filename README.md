@@ -31,6 +31,10 @@ lock kholo (15 minute) → order check karo → confirm karo.
 - Jawab na aaye to status UNKNOWN dikhta hai aur app dobara order nahi bhejta. Groww app me order list dekho.
 - App ki limits sirf isi app ke orders ginti hain, Groww app se lagaye orders nahi.
 
+## Dashboard P&L
+
+Gross - charges = Net, sirf beche hue shares par; kharid ke charges bikri ke hisaab se bante hain. Khule trades ka P&L alag dikhta hai. Paper, Groww aur haath se likhe trades kabhi jode nahi jaate. Light/dark theme ka button side menu me hai.
+
 ## Trade Journal
 
 - Paper trades apne aap aate hain. Groww ke aaj ke delivery orders har 10 minute me (market ke samay) apne aap aate hain, ya button se. Purane trades "+ Trade likho" se jodo.

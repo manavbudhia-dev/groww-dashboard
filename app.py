@@ -5,7 +5,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-import access, backtest as bt, core, journal, live, market, paper
+import access, backtest as bt, core, journal, live, market, metrics, paper
 from core import AppError
 
 PORT = int(os.environ.get("DASH_PORT", "8321"))
@@ -148,6 +148,15 @@ def paper_cancel(d: dict = Body()): paper.cancel(d.get("id")); return {}
 def paper_reset(d: dict = Body()):
     if d.get("confirm") != "RESET": raise AppError("Confirm nahi hua.")
     paper.reset(); return {}
+
+
+# ---- dashboard P&L ----
+@app.get("/api/metrics")
+def metrics_get(source: str = "paper", period: str = "all"): return metrics.view(source, period)
+
+
+@app.get("/api/metrics/open")
+def metrics_open(source: str = "paper"): return metrics.open_pnl(source)
 
 
 # ---- journal ----

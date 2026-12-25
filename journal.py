@@ -26,19 +26,20 @@ def trips():
     for f in fills():
         g = (f["source"], f["grp"]); t = live.get(g)
         if not t:
-            t = dict(key="|".join((f["source"], f["symbol"], f["id"])), source=f["source"], symbol=f["symbol"], opened=f["at"], closed=None, bq=0, bv=0.0, sq=0, sv=0.0, open_qty=0, cost=0.0, pnl=0.0, ch=0.0, why=[], learn=[], ids=[], orphan=f["side"] == "SELL")
+            t = dict(key="|".join((f["source"], f["symbol"], f["id"])), source=f["source"], symbol=f["symbol"], opened=f["at"], closed=None, bq=0, bv=0.0, sq=0, sv=0.0, open_qty=0, cost=0.0, raw=0.0, events=[], pnl=0.0, ch=0.0, why=[], learn=[], ids=[], orphan=f["side"] == "SELL")
             live[g] = t
         t["ids"].append("|".join((f["source"], f["symbol"], f["id"])))
         t["ch"] += f["ch"] or 0; val = f["qty"] * f["price"]
         if f["why"]: t["why"].append(f["why"])
         if f["learn"]: t["learn"].append(f["learn"])
         if f["side"] == "BUY":
-            t["bq"] += f["qty"]; t["bv"] += val; t["open_qty"] += f["qty"]; t["cost"] += val + f["ch"]
+            t["bq"] += f["qty"]; t["bv"] += val; t["open_qty"] += f["qty"]; t["cost"] += val + f["ch"]; t["raw"] += val
         else:
             t["sq"] += f["qty"]; t["sv"] += val
             if f["qty"] > t["open_qty"]: t["orphan"] = True       # sold shares whose buy was never recorded
             else:
-                part = t["cost"] * f["qty"] / t["open_qty"]; t["pnl"] += val - f["ch"] - part; t["cost"] -= part
+                part, raw = t["cost"] * f["qty"] / t["open_qty"], t["raw"] * f["qty"] / t["open_qty"]; net = val - f["ch"] - part
+                t["pnl"] += net; t["cost"] -= part; t["raw"] -= raw; t["events"].append(dict(at=f["at"], gross=val - raw, net=net, charges=val - raw - net))
             t["open_qty"] = max(0, t["open_qty"] - f["qty"])
             if t["open_qty"] == 0: t["closed"] = f["at"]; done.append(live.pop(g))
     out = []
@@ -53,7 +54,7 @@ def finish(t, n):
     stop, target = n.get("stop"), n.get("target"); risk = entry - stop if entry and stop and stop < entry else None
     end = dt.date.fromisoformat((t["closed"] or now().isoformat())[:10])
     return dict(key=t["key"], source=t["source"], symbol=t["symbol"], opened=t["opened"], closed=t["closed"], qty=t["bq"] or t["sq"], open_qty=t["open_qty"], entry=round(entry, 2) if entry else None, exit=round(t["sv"] / t["sq"], 2) if t["sq"] else None,
-                pnl=pnl, pct=round(pnl / (entry * t["sq"]) * 100, 2) if pnl is not None and entry else None, charges=round(t["ch"], 2), days=(end - dt.date.fromisoformat(t["opened"][:10])).days, orphan=t["orphan"],
+                pnl=pnl, pct=round(pnl / (entry * t["sq"]) * 100, 2) if pnl is not None and entry else None, charges=round(t["ch"], 2), days=(end - dt.date.fromisoformat(t["opened"][:10])).days, orphan=t["orphan"], events=[] if t["orphan"] else t["events"], cost=t["cost"],
                 r=round(pnl / (risk * t["sq"]), 2) if risk and pnl is not None else None, plan_rr=round((target - entry) / risk, 2) if risk and target and target > entry else None,
                 reason=n.get("reason", " · ".join(t["why"])), learning=n.get("learning", " · ".join(t["learn"])), setup=n.get("setup", ""), emotion=n.get("emotion", ""), rating=n.get("rating", 0), mistakes=n.get("mistakes", []), stop=stop, target=target)
 

@@ -3,7 +3,7 @@ from pathlib import Path
 os.environ.update(DASH_DATA_DIR=tempfile.mkdtemp(), GROWW_API_KEY="", GROWW_TOTP_SECRET="", GROWW_API_SECRET="", LIVE_TRADING="off", LIVE_MAX_ORDER_VALUE="5000", LIVE_MAX_DAILY_VALUE="9000", LIVE_MAX_DAILY_ORDERS="3")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
-import backtest as bt, core, journal, live, market, paper
+import backtest as bt, core, journal, live, market, metrics, paper
 from core import AppError, IST, charges
 
 OPEN = dt.datetime(2026, 12, 23, 11, 0, tzinfo=IST)      # a Wednesday
@@ -28,7 +28,7 @@ class API:
 @pytest.fixture(autouse=True)
 def world(monkeypatch):
     api = API(); Clock.t = OPEN
-    for m in (core, market, paper, live, journal): monkeypatch.setattr(m, "now", lambda: Clock.t)
+    for m in (core, market, paper, live, journal, metrics): monkeypatch.setattr(m, "now", lambda: Clock.t)
     monkeypatch.setattr(market.INSTR, "loaded", time.time()); monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="Abc", groww="NSE-ABC", tick=0.05, buy=True, sell=True)})
     monkeypatch.setattr(market.GROWW, "api", api); market._blocked.clear(); core.run("DELETE FROM journal_fills"); core.run("DELETE FROM journal_notes")
     monkeypatch.setattr(market, "quote", lambda s, max_age=None: market.GROWW.quote(s)); monkeypatch.setattr(live.time, "sleep", lambda s: None)
