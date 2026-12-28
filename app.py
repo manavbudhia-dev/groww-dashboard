@@ -147,7 +147,7 @@ def paper_cancel(d: dict = Body()): paper.cancel(d.get("id")); return {}
 @app.post("/api/paper/reset")
 def paper_reset(d: dict = Body()):
     if d.get("confirm") != "RESET": raise AppError("Confirm nahi hua.")
-    paper.reset(); return {}
+    paper.reset(d.get("start")); return dict(start=paper.begin())
 
 
 # ---- dashboard P&L ----

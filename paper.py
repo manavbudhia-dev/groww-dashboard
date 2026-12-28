@@ -3,13 +3,26 @@ import datetime as dt, math, threading, time
 import core, market
 from core import AppError, charges, kv, kv_set, now, rows, run
 
-START = 1000000.0
+START = 25000.0            # default virtual cash; the person can pick another amount when resetting
+OLD_START = 1000000.0     # what accounts opened before the amount was adjustable began with
+MIN_START, MAX_START = 1000, 1e8
 MAX_PENDING = 10   # each one costs a price request every 5 seconds
 SLIP = 0.0005      # market and stop orders fill slightly worse than the last price
-if kv("paper_cash") is None: kv_set("paper_cash", START)
 
 
-def cash(): return kv("paper_cash", START)
+def setup():
+    """First run, or an account from before the start amount was stored. An unused old account moves to the new amount; a used one keeps its own."""
+    with core.transaction():
+        if kv("paper_start") is not None: return
+        if kv("paper_cash") is not None and rows("SELECT COUNT(*) n FROM paper_orders")[0]["n"]: kv_set("paper_start", OLD_START); return
+        run("DELETE FROM paper_equity"); kv_set("paper_start", START); kv_set("paper_cash", START)
+
+
+setup()
+
+
+def begin(): return kv("paper_start", START)
+def cash(): return kv("paper_cash", begin())
 def holding(sym): return next(iter(rows("SELECT * FROM paper_holdings WHERE symbol=?", sym)), None)
 
 
@@ -106,7 +119,7 @@ def match():
 def snapshot():
     H, val, bad, day = [], 0.0, [], 0.0
     with core.LOCK:      # cash, holdings and orders from the same moment; prices are fetched after, without the lock
-        held, c, orders = rows("SELECT * FROM paper_holdings ORDER BY symbol"), cash(), rows("SELECT * FROM paper_orders ORDER BY id DESC LIMIT 200")
+        held, c, s0, orders = rows("SELECT * FROM paper_holdings ORDER BY symbol"), cash(), begin(), rows("SELECT * FROM paper_orders ORDER BY id DESC LIMIT 200")
         closed = rows("SELECT pnl FROM paper_orders WHERE status='FILLED' AND side='SELL'")
     for h in held:
         try: q = market.quote(h["symbol"], max_age=15); ltp, prev = q["ltp"], q.get("prev")
@@ -117,17 +130,22 @@ def snapshot():
     total = c + val
     if not bad: run("INSERT OR REPLACE INTO paper_equity VALUES(?,?)", now().strftime("%Y-%m-%d"), round(total, 2))
     w = [x["pnl"] for x in closed if x["pnl"] > 0]; l = [x["pnl"] for x in closed if x["pnl"] <= 0]
-    return dict(cash=round(c, 2), value=round(val, 2), total=round(total, 2), pnl=round(total - START, 2), pct=round((total / START - 1) * 100, 2), day=round(day, 2), holdings=H, no_price=bad,
+    return dict(cash=round(c, 2), value=round(val, 2), total=round(total, 2), start=s0, pnl=round(total - s0, 2), pct=round((total / s0 - 1) * 100, 2), day=round(day, 2), holdings=H, no_price=bad,
                 orders=orders, equity=rows("SELECT * FROM paper_equity ORDER BY day"),
                 stats=dict(closed=len(closed), win_rate=round(len(w) / len(closed) * 100) if closed else None, avg_win=round(sum(w) / len(w), 2) if w else None,
                            avg_loss=round(-sum(l) / len(l), 2) if l else None, realised=round(sum(w) + sum(l), 2),
                            charges=round(rows("SELECT COALESCE(SUM(charges),0) n FROM paper_orders WHERE status='FILLED'")[0]["n"], 2)))
 
 
-def reset():
+def reset(start=None):
+    """Clear all paper trades. start: new virtual cash; left out, the account keeps its present start amount."""
+    if start is not None:
+        start = price(start, "Shuruaati balance")
+        if not MIN_START <= start <= MAX_START: raise AppError("Shuruaati balance ₹1,000 se ₹10 crore ke beech rakho.")
+        start = round(start, 2)
     with core.transaction():
         for t in ("paper_orders", "paper_holdings", "paper_equity"): run(f"DELETE FROM {t}")
-        kv_set("paper_cash", START)
+        start = start or begin(); kv_set("paper_start", start); kv_set("paper_cash", start)
         run("DELETE FROM journal_notes WHERE k LIKE 'paper|%'")
 
 

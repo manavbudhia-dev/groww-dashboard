@@ -33,7 +33,7 @@ def world(monkeypatch):
     monkeypatch.setattr(market.GROWW, "api", api); market._blocked.clear(); core.run("DELETE FROM journal_fills"); core.run("DELETE FROM journal_notes")
     monkeypatch.setattr(market, "quote", lambda s, max_age=None: market.GROWW.quote(s)); monkeypatch.setattr(live.time, "sleep", lambda s: None)
     monkeypatch.setenv("GROWW_API_KEY", "k"); monkeypatch.setenv("GROWW_TOTP_SECRET", "s"); monkeypatch.setenv("LIVE_TRADING", "off")
-    paper.reset(); core.run("DELETE FROM live_log"); live.disarm(); return api
+    paper.reset(1000000); core.run("DELETE FROM live_log"); live.disarm(); return api
 
 def C(rows): return [[f"d{i:03}", *r, 1000] for i, r in enumerate(rows)]
 
@@ -202,3 +202,20 @@ def test_journal_groww_sync(world):
     assert journal.sync() == 1; L[0] = o | dict(filled_quantity=10); journal.sync(); t, = journal.trips(); assert t["qty"] == 10
     L.append(o | dict(groww_order_id="G4", transaction_type="SELL", filled_quantity=10, average_fill_price=120, exchange_time="2026-12-23T11:00:00")); journal.sync(); t, = journal.trips(); assert t["closed"] and t["pnl"] > 0
     L.append(o | dict(groww_order_id="G5", trading_symbol="OLD", transaction_type="SELL")); journal.sync(); t = [t for t in journal.trips() if t["symbol"] == "OLD"][0]; assert t["orphan"] and t["pnl"] is None and not world.sent
+
+# ---- paper start amount ----
+def test_paper_start_amount(world):
+    paper.reset(25000); p = paper.snapshot(); assert (p["start"], p["cash"], p["total"], p["pnl"], p["pct"]) == (25000, 25000, 25000, 0, 0)
+    with pytest.raises(AppError): paper.place(dict(symbol="ABC", side="BUY", type="MARKET", qty=300))      # 30,000 > 25,000
+    paper.place(dict(symbol="ABC", side="BUY", type="MARKET", qty=10)); paper.reset(); assert paper.cash() == 25000 and not paper.snapshot()["orders"]
+    assert metrics.open_pnl("paper")["start"] == 25000 and metrics.open_pnl("manual")["start"] is None
+    for bad in (0, -5, 999, 2e8, "x", "nan"):
+        with pytest.raises(AppError): paper.reset(bad)
+    assert paper.begin() == 25000
+
+
+def test_old_account_migration(world):
+    def old(): core.run("DELETE FROM kv WHERE k='paper_start'"); core.kv_set("paper_cash", 1000000.0)
+    paper.reset(); old(); paper.snapshot(); paper.setup(); assert paper.begin() == paper.cash() == 25000 and not core.rows("SELECT * FROM paper_equity")
+    paper.reset(1000000); paper.place(dict(symbol="ABC", side="BUY", type="MARKET", qty=10)); c = paper.cash()
+    core.run("DELETE FROM kv WHERE k='paper_start'"); paper.setup(); assert paper.begin() == 1000000 and paper.cash() == c

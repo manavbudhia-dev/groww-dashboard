@@ -3,7 +3,7 @@
 gross - charges = net, per sale. A sale's charges include its share of the buying charges, so nothing is counted before shares are sold.
 """
 import datetime as dt
-import journal, market
+import journal, market, paper
 from core import AppError, now
 
 SOURCES = ("paper", "live", "manual")
@@ -72,4 +72,4 @@ def open_pnl(source):
             p = market.quote(x["symbol"], 15)["ltp"]; v = p * x["qty"]
             out.append(dict(symbol=x["symbol"], qty=x["qty"], avg=round(x["cost"] / x["qty"], 2), ltp=p, cost=round(x["cost"], 2), value=round(v, 2), pnl=round(v - x["cost"], 2), pct=round((v / x["cost"] - 1) * 100, 2)))
         except AppError: missing.append(x["symbol"])
-    return dict(rows=sorted(out, key=lambda x: -x["pnl"]), missing=missing, invested=round(sum(x["cost"] for x in O.values()), 2), pnl=None if missing else round(sum(x["pnl"] for x in out), 2))
+    return dict(start=paper.begin() if source == "paper" else None, rows=sorted(out, key=lambda x: -x["pnl"]), missing=missing, invested=round(sum(x["cost"] for x in O.values()), 2), pnl=None if missing else round(sum(x["pnl"] for x in out), 2))
