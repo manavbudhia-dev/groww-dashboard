@@ -5,7 +5,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-import access, backtest as bt, core, journal, live, market, metrics, paper
+import access, backtest as bt, core, history, journal, live, market, metrics, paper
 from core import AppError
 
 PORT = int(os.environ.get("DASH_PORT", "8321"))
@@ -83,7 +83,7 @@ def set_watch(d: dict = Body()):
 
 @app.get("/api/candles")
 def candles(symbol: str, days: int = 400):
-    e = core.now().date(); c, src = market.daily(market.INSTR.get(symbol)["symbol"], str(e - dt.timedelta(days=min(max(days, 30), 1500))), str(e)); return dict(candles=c, source=src)
+    e = core.now().date(); h = history.get(market.INSTR.get(symbol)["symbol"], str(e - dt.timedelta(days=min(max(days, 30), 1500))), str(e)); return dict(candles=h["candles"], source=h["source"], warnings=h["warnings"])
 
 
 @app.get("/api/charges")
@@ -108,11 +108,11 @@ def backtest(d: dict = Body()):
     b = min(b, core.now().date())
     if (b - a).days < 90: raise AppError("Kam se kam 3 mahine ka period chuno.")
     cap, size, stop, tgt, slip = num("capital", 100000, 1000, 1e9, "Capital"), num("size", 100, 1, 100, "Position size %"), num("stop", 0, 0, 50, "Stop-loss %"), num("target", 0, 0, 500, "Target %"), num("slip", 0.05, 0, 2, "Slippage %")
-    c, src = market.daily(sym, str(a - dt.timedelta(days=420)), str(b))      # extra year warms up long averages
+    h = history.get(sym, str(a - dt.timedelta(days=420)), str(b), test_from=str(a)); c, src = h["candles"], h["source"]      # extra year warms up long averages, from the same checked and adjusted data
     first = next((i for i, x in enumerate(c) if x[0] >= str(a)), None)
     if first is None or len(c) - first < 40: raise AppError("Is period ka data kam hai.")
     first = max(first, 1); r = bt.run_one(c, first, st, p, cap, size, stop, tgt, slip); bench = bt.benchmark(c, first, cap, slip)
-    warn = bt.data_warnings(c, first)
+    warn = list(h["warnings"])
     if c[first][0] > str(a + dt.timedelta(days=10)): warn.append(f"Data {c[first][0]} se hi mila, isliye test wahin se shuru hua.")
     if r["summary"]["trades"] < 20: warn.append(f"Sirf {r['summary']['trades']} poore trades hue. Itne kam trades se strategy achhi hai ya kismat, kehna mushkil hai.")
     if (r["parts"][0]["ret"] > 0) != (r["parts"][1]["ret"] > 0): warn.append("Period ke pehle 70% aur aakhri 30% ka result ulta hai. Strategy har market me ek jaisi nahi chali.")

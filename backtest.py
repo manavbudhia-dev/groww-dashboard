@@ -154,11 +154,3 @@ def run_one(c, first, strategy, params, capital, size, stop, target, slip):
 
 def benchmark(c, first, capital, slip):
     return simulate(c, [1] * len(c), first, capital, 100, 0, 0, slip)["equity"]
-
-
-def data_warnings(c, first):
-    w = []
-    for a, b in zip(c[max(0, first - 1):], c[max(1, first):]):
-        if abs(b[1] / a[4] - 1) > 0.25:
-            w.append(f"{b[0]} ko price raaton-raat {(b[1] / a[4] - 1) * 100:+.0f}% badla. Yeh split/bonus ho sakta hai jo data me adjust nahi hua, tab result galat hoga.")
-    return w[:3]

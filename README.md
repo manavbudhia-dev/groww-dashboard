@@ -41,6 +41,15 @@ Gross - charges = Net, sirf beche hue shares par; kharid ke charges bikri ke his
 - Groww API sirf aaj ke orders deta hai, isliye jis din app band tha us din ke trades haath se likhne honge.
 - P&L me charges ka andaza shamil hai. R = kamai ÷ plan kiya hua risk (stop-loss likhne par).
 
+## Purane daily prices kaise saaf hote hain
+
+- `history.py` Groww ke do endpoint se data chunks me laata hai aur jaisa mila waisa `raw_candles` table me rakhta hai. Fail hua ya adhoora chunk poora nahi maana jaata, dobara manga jaata hai.
+- Do endpoint isliye: naye wale me kai din `open` khaali ya galat aata hai; purane wale (jise Groww band karne wala hai) me sahi. Purana band hua to app un dino ko gayab dikhayega, price banayega nahi.
+- Gayab din NSE ke trading calendar se pakde jaate hain (`nse_calendar.py`). **Har December agle saal ki holiday list jodo.**
+- Split/bonus sirf `corporate_actions.py` ki list se adjust hota hai, har entry ke source ke saath. List me na ho to sirf warning aati hai.
+- Namumkin candle: High din ke close aur aas-paas ke close, teeno ke 2 guna se upar; Low teeno ke aadhe se neeche; Close dono taraf ke close ke 3 guna se upar ya tihaai se neeche; ya High/Low ka Open/Close se mel na khana. Ek baar dobara manga jaata hai, phir doosre endpoint ka sahi price liya jaata hai, warna woh din hata kar warning. Sirf bada move hone se koi candle nahi hatti.
+- Report: `python history.py RELIANCE TCS`
+
 ## Simplifications
 
 - Backtest: ek share, daily candles, sirf khareed-kar-bechna. Dividend shamil nahi. Signal close par, order agle open par.

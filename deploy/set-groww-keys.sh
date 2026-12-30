@@ -40,8 +40,8 @@ except core.AppError as e: sys.exit(f"GROWW LOGIN: FAIL - {e}")
 try: q = market.GROWW.quote("RELIANCE"); print("PRICE: OK - RELIANCE", q["ltp"], q["ts"])
 except core.AppError as e: print("PRICE: FAIL -", e)
 try:
-    import datetime as dt
-    e = core.now().date(); c = market.GROWW.daily("RELIANCE", str(e - dt.timedelta(days=1095)), str(e)); print("HISTORY: OK -", len(c), "din,", c[0][0] if c else "-", "se")
+    import datetime as dt, history
+    e = core.now().date(); c = history.get("RELIANCE", str(e - dt.timedelta(days=1095)), str(e))["candles"]; print("HISTORY: OK -", len(c), "din,", c[0][0] if c else "-", "se")
 except core.AppError as e: print("HISTORY: FAIL -", e)
 try: market.GROWW.read("get_holdings_for_user"); print("ACCOUNT: OK")
 except core.AppError as e: print("ACCOUNT: FAIL -", e)

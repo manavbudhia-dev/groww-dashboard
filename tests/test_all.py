@@ -3,7 +3,7 @@ from pathlib import Path
 os.environ.update(DASH_DATA_DIR=tempfile.mkdtemp(), GROWW_API_KEY="", GROWW_TOTP_SECRET="", GROWW_API_SECRET="", LIVE_TRADING="off", LIVE_MAX_ORDER_VALUE="5000", LIVE_MAX_DAILY_VALUE="9000", LIVE_MAX_DAILY_ORDERS="3")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
-import backtest as bt, core, journal, live, market, metrics, paper
+import backtest as bt, core, history, journal, live, market, metrics, paper
 from core import AppError, IST, charges
 
 OPEN = dt.datetime(2026, 12, 23, 11, 0, tzinfo=IST)      # a Wednesday
@@ -31,6 +31,7 @@ def world(monkeypatch):
     for m in (core, market, paper, live, journal, metrics): monkeypatch.setattr(m, "now", lambda: Clock.t)
     monkeypatch.setattr(market.INSTR, "loaded", time.time()); monkeypatch.setattr(market.INSTR, "by_symbol", {"ABC": dict(symbol="ABC", name="Abc", groww="NSE-ABC", tick=0.05, buy=True, sell=True)})
     monkeypatch.setattr(market.GROWW, "api", api); market._blocked.clear(); core.run("DELETE FROM journal_fills"); core.run("DELETE FROM journal_notes")
+    for t in ("raw_candles", "candle_chunks", "candle_retries"): core.run(f"DELETE FROM {t}")
     monkeypatch.setattr(market, "quote", lambda s, max_age=None: market.GROWW.quote(s)); monkeypatch.setattr(live.time, "sleep", lambda s: None)
     monkeypatch.setenv("GROWW_API_KEY", "k"); monkeypatch.setenv("GROWW_TOTP_SECRET", "s"); monkeypatch.setenv("LIVE_TRADING", "off")
     paper.reset(1000000); core.run("DELETE FROM live_log"); live.disarm(); return api
@@ -135,14 +136,8 @@ def test_real_sdk_accepts_our_arguments(world, monkeypatch):
     import inspect; from growwapi import GrowwAPI
     go(monkeypatch); live.place(live.preview(ORDER)["token"]); inspect.signature(GrowwAPI.place_order).bind(None, **world.sent[0])
     for fn, kw in (("get_quote", dict(exchange="", segment="", trading_symbol="")), ("get_ltp", dict(segment="", exchange_trading_symbols=())), ("get_order_list", dict(segment="", page=0)), ("get_positions_for_user", dict(segment="")),
-                   ("get_historical_candles", dict(exchange="", segment="", groww_symbol="", start_time="", end_time="", candle_interval="")), ("get_order_status_by_reference", dict(segment="", order_reference_id="")), ("cancel_order", dict(groww_order_id="", segment=""))):
+                   ("get_historical_candles", dict(exchange="", segment="", groww_symbol="", start_time="", end_time="", candle_interval="")), ("get_historical_candle_data", dict(exchange="", segment="", trading_symbol="", start_time="", end_time="", interval_in_minutes=1440)), ("get_order_status_by_reference", dict(segment="", order_reference_id="")), ("cancel_order", dict(groww_order_id="", segment=""))):
         inspect.signature(getattr(GrowwAPI, fn)).bind(None, timeout=1, **kw)
-
-def test_history_chunks(world):
-    calls = []
-    def h(**k): calls.append(k); return dict(candles=[[k["start_time"], 1, 2, 1, 2, 5, None]])
-    world.get_historical_candles = h; out = market.Groww.daily(market.GROWW, "ABC", "2024-01-01", "2025-12-31")
-    assert len(calls) == 5 and len(out) == 5 and all((dt.date.fromisoformat(k["end_time"][:10]) - dt.date.fromisoformat(k["start_time"][:10])).days < 180 for k in calls)
 
 def test_http_guard(world):
     from fastapi.testclient import TestClient; import app
@@ -174,7 +169,7 @@ def test_refused_data_is_an_error_not_a_guess(world, monkeypatch):
     for _ in range(3):
         with pytest.raises(market.DataBlocked): market.guarded("quote", market.GROWW.quote, "ABC")
     assert len(n) == 1 and market.blocked() and not market.blocked("daily")          # does not hammer Groww
-    with pytest.raises(market.DataBlocked): market.daily("ABC", "2024-01-01", "2024-02-01")
+    with pytest.raises(market.DataBlocked): history.get("ABC", "2024-01-01", "2024-02-01")
     assert not any("yahoo" in f.read_text("utf8").lower() or "yfinance" in f.read_text("utf8") for f in core.ROOT.glob("*.py"))
 
 # ---- journal ----

@@ -1,5 +1,5 @@
 """Prices and account access, all from the Groww API."""
-import csv, datetime as dt, io, json, threading, time
+import csv, datetime as dt, io, json, threading, time, warnings
 import requests
 import core
 from core import AppError, DATA, IST, env, now
@@ -64,12 +64,15 @@ class Instruments:
 INSTR = Instruments()
 
 
+warnings.filterwarnings("ignore", message=".*get_historical_candle_data.*")      # known: history.py uses it on purpose
+
+
 class DataBlocked(AppError):
     """Groww login works but this kind of data is not allowed for the account (usually no active data subscription)."""
 
 
 def day_of(ts):
-    """Groww candles carry 'yyyy-MM-dd HH:mm:ss' (or epoch seconds in the older shape)."""
+    """Groww candles carry 'yyyy-MM-ddTHH:mm:ss', or epoch seconds from the older endpoint."""
     if isinstance(ts, (int, float)):
         return dt.datetime.fromtimestamp(ts, IST).strftime("%Y-%m-%d")
     return str(ts)[:10]
@@ -144,18 +147,13 @@ class Groww:
         return dict(symbol=sym, ltp=float(ltp), prev=round(prev, 2) if prev else None, open=o.get("open"), high=o.get("high"), low=o.get("low"),
                     ts=ts, upper=q.get("upper_circuit_limit"), lower=q.get("lower_circuit_limit"))
 
-    def daily(self, sym, start, end):
-        g, a, stop, out = INSTR.get(sym)["groww"], dt.date.fromisoformat(start), dt.date.fromisoformat(end), {}
-        a = max(a, dt.date(2020, 1, 1))                # Groww history starts in 2020
-        while a <= stop:
-            b = min(a + dt.timedelta(days=175), stop)   # max 180 days per request for daily candles
-            r = self.read("get_historical_candles", exchange="NSE", segment="CASH", groww_symbol=g,
-                          start_time=f"{a} 09:15:00", end_time=f"{b} 15:30:00", candle_interval="1day")
-            for c in r.get("candles") or []:
-                if None not in c[1:5]:
-                    out[day_of(c[0])] = [day_of(c[0]), *map(float, c[1:5]), int(c[5] or 0)]
-            a = b + dt.timedelta(1); time.sleep(0.12)
-        return [out[k] for k in sorted(out)]
+    def candles(self, sym, src, a, b):
+        """One raw request for daily rows [date,o,h,l,c,v], values exactly as Groww sent them (None where it sent null). See history.py."""
+        t = dict(exchange="NSE", segment="CASH", start_time=f"{a} 00:00:00", end_time=f"{b} 23:59:59")
+        if src == "candles": r = self.read("get_historical_candles", groww_symbol=INSTR.get(sym)["groww"], candle_interval="1day", **t)
+        else: r = self.read("get_historical_candle_data", trading_symbol=sym, interval_in_minutes=1440, **t)
+        if not isinstance(r.get("candles"), list): raise AppError("Groww ne candle data ke bina jawab diya.")
+        return [[day_of(c[0]), *(None if x is None else float(x) for x in c[1:6])] for c in r["candles"] if len(c) >= 6]
 
 
 def explain(e):
@@ -197,17 +195,3 @@ def quote(sym, max_age=2):
 def traded_today(q):
     """False on holidays, before the first trade, or when the feed gives no trade time."""
     return bool(q.get("ts")) and q["ts"][:10] == now().strftime("%Y-%m-%d")
-
-
-def daily(sym, start, end):
-    """Completed daily candles [date,o,h,l,c,v]; today's unfinished candle is dropped."""
-    INSTR.get(sym); today, done = now().strftime("%Y-%m-%d"), now().time() >= dt.time(16, 0)
-    k = f"groww|{sym}|{start}|{end}|{done}"
-    r = core.rows("SELECT v FROM candles WHERE k=? AND day=?", k, today)
-    if r:
-        return json.loads(r[0]["v"]), GROWW.label
-    c = [x for x in guarded("daily", GROWW.daily, sym, start, end) if x[0] < today or done]
-    if c:
-        core.run("DELETE FROM candles WHERE day<>?", today)
-        core.run("INSERT OR REPLACE INTO candles VALUES(?,?,?)", k, today, json.dumps(c))
-    return c, GROWW.label
